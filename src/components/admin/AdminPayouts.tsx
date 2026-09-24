@@ -14,6 +14,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/hooks/useAuth";
+import { logAdminActivity } from "@/lib/auditLogger";
 import {
   Dialog,
   DialogContent,
@@ -90,13 +92,15 @@ const AdminPayouts = () => {
   const [projectEarnings, setProjectEarnings] = useState<ProjectEarningRow[]>([]);
   const [payouts, setPayouts] = useState<PayoutTransaction[]>([]);
   const [loadingDetails, setLoadingDetails] = useState(false);
+  const [detailsError, setDetailsError] = useState<string | null>(null);
 
   // Record payout form
   const [payoutAmount, setPayoutAmount] = useState("");
   const [payoutStatus, setPayoutStatus] = useState<"paid" | "pending">("paid");
   const [submittingPayout, setSubmittingPayout] = useState(false);
-
   const { toast } = useToast();
+  const { isSuperAdmin, hasPermission } = useAuth();
+  const canManagePayouts = isSuperAdmin || hasPermission("payouts.manage");
 
   const fetchPayoutData = async () => {
     setLoading(true);
@@ -205,9 +209,11 @@ const AdminPayouts = () => {
 
   const loadSellerDetails = async (seller: SellerPayoutProfile) => {
     setLoadingDetails(true);
+    setDetailsError(null);
     setProjectEarnings([]);
     setPayouts([]);
     setPayoutAmount("");
+    setPayoutStatus("paid");
     try {
       // 1. Fetch projects by seller
       const qProjects = query(collection(db, "projects"), where("seller_id", "==", seller.id));
@@ -228,12 +234,12 @@ const AdminPayouts = () => {
       const projectPlatformShare: Record<string, number> = {};
 
       ordersSnap.forEach((doc) => {
-        const data = doc.data();
+        const data = doc.data() || {};
         const projId = data.project_id;
         if (projId) {
-          const amount = data.amount || 0;
-          const sShare = data.seller_earning !== undefined ? data.seller_earning : (amount * 0.4);
-          const pShare = data.platform_earning !== undefined ? data.platform_earning : (amount * 0.6);
+          const amount = Number(data.amount) || 0;
+          const sShare = data.seller_earning !== undefined ? Number(data.seller_earning) : (amount * 0.4);
+          const pShare = data.platform_earning !== undefined ? Number(data.platform_earning) : (amount * 0.6);
 
           projectSalesCount[projId] = (projectSalesCount[projId] || 0) + 1;
           projectRevenue[projId] = (projectRevenue[projId] || 0) + amount;
@@ -243,13 +249,13 @@ const AdminPayouts = () => {
       });
 
       const earningsRows: ProjectEarningRow[] = projSnap.docs.map((doc) => {
-        const data = doc.data();
+        const data = doc.data() || {};
         const projId = doc.id;
-        const price = data.price || 0;
-        const unitsSold = projectSalesCount[projId] || 0;
-        const revenue = projectRevenue[projId] || 0;
-        const sellerShare = projectSellerShare[projId] || 0;
-        const platformShare = projectPlatformShare[projId] || 0;
+        const price = Number(data.price) || 0;
+        const unitsSold = Number(projectSalesCount[projId]) || 0;
+        const revenue = Number(projectRevenue[projId]) || 0;
+        const sellerShare = Number(projectSellerShare[projId]) || 0;
+        const platformShare = Number(projectPlatformShare[projId]) || 0;
 
         return {
           id: projId,
@@ -270,11 +276,11 @@ const AdminPayouts = () => {
       const payoutsSnap = await getDocs(qPayouts);
       const payoutTransactions: PayoutTransaction[] = payoutsSnap.docs
         .map((d) => {
-          const data = d.data();
+          const data = d.data() || {};
           return {
             id: d.id,
-            amount: data.amount || 0,
-            status: data.status || "pending",
+            amount: Number(data.amount) || 0,
+            status: (data.status === "paid" ? "paid" : "pending") as "paid" | "pending",
             payout_date: data.payout_date || null,
             created_at: data.created_at || null,
           };
@@ -282,15 +288,17 @@ const AdminPayouts = () => {
         .sort((a, b) => {
           const aTime = a.created_at?.toDate ? a.created_at.toDate().getTime() : new Date(a.created_at || 0).getTime();
           const bTime = b.created_at?.toDate ? b.created_at.toDate().getTime() : new Date(b.created_at || 0).getTime();
-          return bTime - aTime;
+          return (bTime || 0) - (aTime || 0);
         });
 
       setProjectEarnings(earningsRows);
       setPayouts(payoutTransactions);
     } catch (err: any) {
+      console.error("Error loading seller payout details:", err);
+      setDetailsError(err.message || "Failed to load seller payout details.");
       toast({
         title: "Details load failed",
-        description: err.message,
+        description: err.message || "Failed to load seller details.",
         variant: "destructive",
       });
     } finally {
@@ -306,12 +314,17 @@ const AdminPayouts = () => {
 
   const handleRecordPayout = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManagePayouts) {
+      toast({ title: "Permission Denied", description: "You do not have permission to record payouts.", variant: "destructive" });
+      return;
+    }
     if (!selectedSeller) return;
+
     const amountNum = parseFloat(payoutAmount);
-    if (isNaN(amountNum) || amountNum <= 0) {
+    if (!amountNum || amountNum <= 0) {
       toast({
         title: "Invalid Amount",
-        description: "Please enter a valid payout amount.",
+        description: "Please specify a positive payout amount.",
         variant: "destructive",
       });
       return;
@@ -328,7 +341,15 @@ const AdminPayouts = () => {
         created_at: now,
       };
 
-      await addDoc(collection(db, "seller_payouts"), payoutData);
+      const docRef = await addDoc(collection(db, "seller_payouts"), payoutData);
+
+      await logAdminActivity({
+        action: `Recorded ${payoutStatus} Payout of ₹${amountNum}`,
+        target_type: "payout",
+        target_id: docRef.id,
+        target_label: `${selectedSeller.name} (₹${amountNum})`,
+        details: { seller_id: selectedSeller.id, amount: amountNum, status: payoutStatus },
+      });
       toast({
         title: "Payout Recorded ✅",
         description: `Successfully added ${payoutStatus} payout of ₹${amountNum.toLocaleString()}.`,
@@ -361,6 +382,10 @@ const AdminPayouts = () => {
   };
 
   const handleTogglePayoutStatus = async (payoutId: string, currentStatus: "paid" | "pending") => {
+    if (!canManagePayouts) {
+      toast({ title: "Permission Denied", description: "You do not have permission to modify payout statuses.", variant: "destructive" });
+      return;
+    }
     if (!selectedSeller) return;
     const newStatus = currentStatus === "paid" ? "pending" : "paid";
     try {
@@ -368,6 +393,13 @@ const AdminPayouts = () => {
       await updateDoc(payoutRef, {
         status: newStatus,
         payout_date: newStatus === "paid" ? Timestamp.now() : null,
+      });
+
+      await logAdminActivity({
+        action: `Updated Payout Status to ${newStatus}`,
+        target_type: "payout",
+        target_id: payoutId,
+        details: { previousStatus: currentStatus, newStatus },
       });
 
       toast({
@@ -418,9 +450,20 @@ const AdminPayouts = () => {
   };
 
   const handleDeletePayout = async (payoutId: string, amount: number) => {
+    if (!canManagePayouts) {
+      toast({ title: "Permission Denied", description: "You do not have permission to delete payout records.", variant: "destructive" });
+      return;
+    }
     if (!confirm(`Are you sure you want to delete this payout entry of ₹${amount.toLocaleString()}?`)) return;
     try {
       await deleteDoc(doc(db, "seller_payouts", payoutId));
+
+      await logAdminActivity({
+        action: "Deleted Payout Record",
+        target_type: "payout",
+        target_id: payoutId,
+        details: { amount },
+      });
       toast({
         title: "Payout Entry Deleted",
         description: "The payout record has been removed.",
@@ -577,25 +620,25 @@ const AdminPayouts = () => {
                         <p className="text-xs text-muted-foreground truncate">{seller.email}</p>
                       </td>
                       <td className="px-5 py-4 text-center text-foreground font-medium">
-                        {seller.totalProjects}
+                        {seller.totalProjects ?? 0}
                       </td>
                       <td className="px-5 py-4 text-center text-foreground font-medium">
-                        {seller.totalUnitsSold}
+                        {seller.totalUnitsSold ?? 0}
                       </td>
                       <td className="px-5 py-4 text-right text-foreground font-semibold">
-                        ₹{seller.totalRevenue.toLocaleString()}
+                        ₹{(seller.totalRevenue ?? 0).toLocaleString()}
                       </td>
                       <td className="px-5 py-4 text-right text-primary font-bold">
-                        ₹{seller.sellerCommission.toLocaleString()}
+                        ₹{(seller.sellerCommission ?? 0).toLocaleString()}
                       </td>
                       <td className="px-5 py-4 text-right text-muted-foreground">
-                        ₹{seller.platformProfit.toLocaleString()}
+                        ₹{(seller.platformProfit ?? 0).toLocaleString()}
                       </td>
                       <td className="px-5 py-4 text-right text-green-400 font-semibold">
-                        ₹{seller.paidCommission.toLocaleString()}
+                        ₹{(seller.paidCommission ?? 0).toLocaleString()}
                       </td>
                       <td className="px-5 py-4 text-right text-yellow-500 font-bold">
-                        ₹{seller.pendingPayout.toLocaleString()}
+                        ₹{(seller.pendingPayout ?? 0).toLocaleString()}
                       </td>
                       <td className="px-5 py-4 text-center" onClick={(e) => e.stopPropagation()}>
                         {!hasEarning ? (
@@ -674,38 +717,38 @@ const AdminPayouts = () => {
               {/* Aggregated Statistics Cards */}
               <div className="grid gap-3 grid-cols-2 md:grid-cols-4 lg:grid-cols-8">
                 {[
-                  { label: "Total Uploaded", value: selectedSeller.totalProjects, icon: Building },
+                  { label: "Total Uploaded", value: selectedSeller.totalProjects ?? 0, icon: Building },
                   {
                     label: "Units Sold",
-                    value: selectedSeller.totalUnitsSold,
+                    value: selectedSeller.totalUnitsSold ?? 0,
                     icon: TrendingUp,
                   },
                   {
                     label: "Gross Revenue",
-                    value: `₹${selectedSeller.totalRevenue.toLocaleString()}`,
+                    value: `₹${(selectedSeller.totalRevenue ?? 0).toLocaleString()}`,
                     icon: Award,
                   },
                   {
                     label: "Seller Earning",
-                    value: `₹${selectedSeller.sellerCommission.toLocaleString()}`,
+                    value: `₹${(selectedSeller.sellerCommission ?? 0).toLocaleString()}`,
                     icon: Coins,
                     color: "text-primary bg-primary/10",
                   },
                   {
                     label: "Platform Share",
-                    value: `₹${selectedSeller.platformProfit.toLocaleString()}`,
+                    value: `₹${(selectedSeller.platformProfit ?? 0).toLocaleString()}`,
                     icon: Coins,
                     color: "text-muted-foreground",
                   },
                   {
                     label: "Paid Commission",
-                    value: `₹${selectedSeller.paidCommission.toLocaleString()}`,
+                    value: `₹${(selectedSeller.paidCommission ?? 0).toLocaleString()}`,
                     icon: CreditCard,
                     color: "text-green-400 bg-green-500/10",
                   },
                   {
                     label: "Pending Payout",
-                    value: `₹${selectedSeller.pendingPayout.toLocaleString()}`,
+                    value: `₹${(selectedSeller.pendingPayout ?? 0).toLocaleString()}`,
                     icon: Clock,
                     color: "text-yellow-500 bg-yellow-500/10",
                   },
@@ -730,6 +773,18 @@ const AdminPayouts = () => {
               {loadingDetails ? (
                 <div className="flex items-center justify-center py-12">
                   <Clock className="h-6 w-6 animate-spin text-primary" />
+                </div>
+              ) : detailsError ? (
+                <div className="rounded-xl border border-destructive/20 bg-destructive/10 p-6 text-center space-y-3">
+                  <p className="text-sm text-destructive font-medium">{detailsError}</p>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => selectedSeller && loadSellerDetails(selectedSeller)}
+                    className="border-destructive/30 hover:bg-destructive/10 text-foreground"
+                  >
+                    Retry Loading
+                  </Button>
                 </div>
               ) : (
                 <div className="grid gap-6 lg:grid-cols-12">
@@ -765,22 +820,22 @@ const AdminPayouts = () => {
                                 className="border-b border-border/50 hover:bg-secondary/25 transition-colors font-body"
                               >
                                 <td className="px-4 py-3 font-semibold text-foreground">
-                                  {row.title}
+                                  {row.title || "Untitled Project"}
                                 </td>
                                 <td className="px-4 py-3 text-right text-muted-foreground font-medium">
-                                  ₹{row.price.toLocaleString()}
+                                  ₹{(row.price ?? 0).toLocaleString()}
                                 </td>
                                 <td className="px-4 py-3 text-center font-bold text-foreground">
-                                  {row.unitsSold}
+                                  {row.unitsSold ?? 0}
                                 </td>
                                 <td className="px-4 py-3 text-right text-foreground font-semibold">
-                                  ₹{row.revenue.toLocaleString()}
+                                  ₹{(row.revenue ?? 0).toLocaleString()}
                                 </td>
                                 <td className="px-4 py-3 text-right text-primary font-bold">
-                                  ₹{row.sellerShare.toLocaleString()}
+                                  ₹{(row.sellerShare ?? 0).toLocaleString()}
                                 </td>
                                 <td className="px-4 py-3 text-right text-muted-foreground">
-                                  ₹{row.platformShare.toLocaleString()}
+                                  ₹{(row.platformShare ?? 0).toLocaleString()}
                                 </td>
                               </tr>
                             ))}
@@ -823,10 +878,10 @@ const AdminPayouts = () => {
                                   className="border-b border-border/50 hover:bg-secondary/25 transition-colors font-body"
                                 >
                                   <td className="px-4 py-3 text-muted-foreground font-mono">
-                                    {transaction.id.substring(0, 10)}...
+                                    {(transaction.id || "").substring(0, 10)}...
                                   </td>
                                   <td className="px-4 py-3 text-right text-foreground font-semibold text-sm">
-                                    ₹{transaction.amount.toLocaleString()}
+                                    ₹{(transaction.amount ?? 0).toLocaleString()}
                                   </td>
                                   <td className="px-4 py-3 text-center">
                                     <span
@@ -852,17 +907,19 @@ const AdminPayouts = () => {
                                       : "—"}
                                   </td>
                                   <td className="px-4 py-3 text-center">
-                                    <Button
-                                      variant="ghost"
-                                      size="sm"
-                                      onClick={() =>
-                                        handleDeletePayout(transaction.id, transaction.amount)
-                                      }
-                                      className="text-destructive hover:bg-destructive/10"
-                                      title="Delete Payout"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </Button>
+                                    {canManagePayouts && (
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        onClick={() =>
+                                          handleDeletePayout(transaction.id, transaction.amount)
+                                        }
+                                        className="text-destructive hover:bg-destructive/10"
+                                        title="Delete Payout"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </Button>
+                                    )}
                                   </td>
                                 </tr>
                               );
@@ -930,18 +987,24 @@ const AdminPayouts = () => {
                           </Select>
                         </div>
 
-                        <Button
-                          type="submit"
-                          disabled={submittingPayout}
-                          className="w-full bg-primary hover:bg-primary-hover font-semibold mt-2"
-                        >
-                          {submittingPayout ? (
-                            <Clock className="h-4 w-4 animate-spin mr-1" />
-                          ) : (
-                            <Plus className="h-4 w-4 mr-1" />
-                          )}
-                          Add Payout Record
-                        </Button>
+                        {canManagePayouts ? (
+                          <Button
+                            type="submit"
+                            disabled={submittingPayout}
+                            className="w-full bg-primary hover:bg-primary-hover font-semibold mt-2"
+                          >
+                            {submittingPayout ? (
+                              <Clock className="h-4 w-4 animate-spin mr-1" />
+                            ) : (
+                              <Plus className="h-4 w-4 mr-1" />
+                            )}
+                            Add Payout Record
+                          </Button>
+                        ) : (
+                          <p className="text-xs text-amber-500 font-medium text-center mt-2">
+                            Payout management is restricted to Super Admin or authorized Sub Admins.
+                          </p>
+                        )}
                       </form>
                     </div>
                   </div>

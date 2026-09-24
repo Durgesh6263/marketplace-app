@@ -31,6 +31,8 @@ import { useToast } from "@/hooks/use-toast";
 import { motion } from "framer-motion";
 import { categories } from "@/data/mockProjects";
 import { Switch } from "@/components/ui/switch";
+import { useAuth } from "@/hooks/useAuth";
+import { logAdminActivity } from "@/lib/auditLogger";
 
 interface DBProject {
   id: string;
@@ -83,6 +85,12 @@ const AdminProjects = () => {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadingScreenshots, setUploadingScreenshots] = useState(false);
   const { toast } = useToast();
+  const { isSuperAdmin, hasPermission } = useAuth();
+  const canCreate = isSuperAdmin || hasPermission("projects.create");
+  const canEdit = isSuperAdmin || hasPermission("projects.edit");
+  const canDelete = isSuperAdmin || hasPermission("projects.delete");
+  const canApprove = isSuperAdmin || hasPermission("projects.approve");
+  const canReject = isSuperAdmin || hasPermission("projects.reject");
   const [statusFilter, setStatusFilter] = useState<"All" | "Pending" | "Approved" | "Rejected" | "Suspended">("All");
 
   const filteredProjects = projects.filter((project) => {
@@ -178,6 +186,14 @@ const AdminProjects = () => {
       if (editingProject) {
         await updateDoc(doc(db, "projects", editingProject.id), payload);
 
+        await logAdminActivity({
+          action: "Updated Project",
+          target_type: "project",
+          target_id: editingProject.id,
+          target_label: payload.title,
+          details: { status: newStatus, price: payload.price, is_published: finalIsPublished },
+        });
+
         // Notify seller if status changed
         const sellerId = (editingProject as any).seller_id;
         if (sellerId && sellerId !== "admin" && oldStatus !== newStatus) {
@@ -203,10 +219,19 @@ const AdminProjects = () => {
 
         toast({ title: "Updated", description: "Project updated successfully." });
       } else {
-        await addDoc(collection(db, "projects"), {
+        const newDoc = await addDoc(collection(db, "projects"), {
           ...payload,
           created_at: serverTimestamp(),
         });
+
+        await logAdminActivity({
+          action: "Created Project",
+          target_type: "project",
+          target_id: newDoc.id,
+          target_label: payload.title,
+          details: { status: newStatus, price: payload.price },
+        });
+
         toast({ title: "Created", description: "Project added successfully." });
       }
       fetchProjects();
@@ -316,10 +341,22 @@ const AdminProjects = () => {
   };
 
   const deleteProject = async (id: string, title: string) => {
+    if (!canDelete) {
+      toast({ title: "Permission Denied", description: "You do not have permission to delete projects.", variant: "destructive" });
+      return;
+    }
     if (!confirm(`Delete "${title}"? This cannot be undone.`)) return;
     try {
       await deleteDoc(doc(db, "projects", id));
       setProjects((prev) => prev.filter((p) => p.id !== id));
+      
+      await logAdminActivity({
+        action: "Deleted Project",
+        target_type: "project",
+        target_id: id,
+        target_label: title,
+      });
+
       toast({ title: "Deleted", description: "Project removed." });
     } catch (err: any) {
       toast({ title: "Error", description: err.message, variant: "destructive" });
@@ -355,9 +392,11 @@ const AdminProjects = () => {
             <RefreshCw className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             Refresh
           </Button>
-          <Button variant="hero" size="sm" onClick={openAddDialog}>
-            <Plus className="mr-2 h-4 w-4" /> Add Project
-          </Button>
+          {canCreate && (
+            <Button variant="hero" size="sm" onClick={openAddDialog}>
+              <Plus className="mr-2 h-4 w-4" /> Add Project
+            </Button>
+          )}
         </div>
       </div>
 
@@ -479,22 +518,28 @@ const AdminProjects = () => {
                     </td>
                     <td className="px-5 py-4">
                       <div className="flex gap-1">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="text-primary"
-                          onClick={() => openEditDialog(project)}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="text-destructive"
-                          onClick={() => deleteProject(project.id, project.title)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
+                        {canEdit && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-primary"
+                            onClick={() => openEditDialog(project)}
+                            title="Edit Project"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                        {canDelete && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-destructive"
+                            onClick={() => deleteProject(project.id, project.title)}
+                            title="Delete Project"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                       </div>
                     </td>
                   </motion.tr>

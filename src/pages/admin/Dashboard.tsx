@@ -27,8 +27,11 @@ import {
   MessageSquare,
   Palette,
   Coins,
+  ShieldCheck,
+  ShieldAlert,
 } from "lucide-react";
 import { motion } from "framer-motion";
+import { PermissionKey } from "@/types/permissions";
 import AdminSellerRequests from "./SellerRequests";
 import AdminProjects from "./AdminProjects";
 import AdminContactSubmissions from "@/components/admin/ContactSubmissions";
@@ -39,24 +42,44 @@ import TopSellingProjects from "@/components/admin/TopSellingProjects";
 import AdminUsers from "@/components/admin/AdminUsers";
 import AdminOrders from "@/components/admin/AdminOrders";
 import AdminPayouts from "@/components/admin/AdminPayouts";
+import AdminManagement from "@/components/admin/AdminManagement";
 
+interface SidebarLinkItem {
+  icon: any;
+  label: string;
+  to: string;
+  permission?: PermissionKey;
+}
 
-const sidebarLinks = [
-  { icon: LayoutDashboard, label: "Dashboard", to: "/admin" },
-  { icon: FolderOpen, label: "Projects", to: "/admin/projects" },
-  { icon: Inbox, label: "Seller Requests", to: "/admin/seller-requests" },
-  { icon: ShoppingCart, label: "Orders", to: "/admin/orders" },
-  { icon: Coins, label: "Seller Payouts", to: "/admin/payouts" },
-  { icon: Users, label: "Users", to: "/admin/users" },
-  { icon: Settings, label: "Settings", to: "/admin/settings" },
+const sidebarLinks: SidebarLinkItem[] = [
+  { icon: LayoutDashboard, label: "Dashboard", to: "/admin", permission: "dashboard.view" },
+  { icon: FolderOpen, label: "Projects", to: "/admin/projects", permission: "projects.view" },
+  { icon: Inbox, label: "Seller Requests", to: "/admin/seller-requests", permission: "sellers.view" },
+  { icon: ShoppingCart, label: "Orders", to: "/admin/orders", permission: "orders.view" },
+  { icon: Coins, label: "Seller Payouts", to: "/admin/payouts", permission: "payouts.view" },
+  { icon: Users, label: "Users", to: "/admin/users", permission: "users.view" },
+  { icon: ShieldCheck, label: "Admin Management", to: "/admin/admins", permission: "admin.view" },
+  { icon: Settings, label: "Settings", to: "/admin/settings", permission: "content.branding" },
 ];
+
+const AccessDenied = ({ perm }: { perm: string }) => (
+  <div className="flex flex-col items-center justify-center p-12 text-center border border-border rounded-2xl bg-card">
+    <div className="h-14 w-14 rounded-2xl bg-destructive/10 flex items-center justify-center text-destructive mb-4">
+      <ShieldAlert className="h-7 w-7" />
+    </div>
+    <h2 className="text-xl font-bold text-foreground">Access Restricted</h2>
+    <p className="text-sm text-muted-foreground mt-1 max-w-sm">
+      You do not have permission ({perm}) to view this section. Please contact the Super Administrator.
+    </p>
+  </div>
+);
 
 const AdminDashboard = () => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [unitsModalOpen, setUnitsModalOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, signOut } = useAuth();
+  const { user, signOut, isSuperAdmin, hasPermission } = useAuth();
   const { data: stats, isLoading } = useDashboardStats();
 
   useDashboardRealtime();
@@ -116,20 +139,27 @@ const AdminDashboard = () => {
   const renderContent = () => {
     switch (location.pathname) {
       case "/admin/seller-requests":
-        return <AdminSellerRequests />;
+        return hasPermission("sellers.view") ? <AdminSellerRequests /> : <AccessDenied perm="sellers.view" />;
       case "/admin/projects":
-        return <AdminProjects />;
+        return hasPermission("projects.view") ? <AdminProjects /> : <AccessDenied perm="projects.view" />;
       case "/admin/contact-submissions":
-        return <AdminContactSubmissions />;
+        return hasPermission("content.contact_submissions") ? <AdminContactSubmissions /> : <AccessDenied perm="content.contact_submissions" />;
       case "/admin/branding":
-        return <AdminBrandingControls />;
+      case "/admin/settings":
+        return hasPermission("content.branding") ? <AdminBrandingControls /> : <AccessDenied perm="content.branding" />;
       case "/admin/users":
-        return <AdminUsers />;
+        return hasPermission("users.view") ? <AdminUsers /> : <AccessDenied perm="users.view" />;
       case "/admin/orders":
-        return <AdminOrders />;
+        return hasPermission("orders.view") ? <AdminOrders /> : <AccessDenied perm="orders.view" />;
       case "/admin/payouts":
-        return <AdminPayouts />;
+        return hasPermission("payouts.view") ? <AdminPayouts /> : <AccessDenied perm="payouts.view" />;
+      case "/admin/admins":
+      case "/admin/sub-admins":
+        return (isSuperAdmin || hasPermission("admin.view")) ? <AdminManagement /> : <AccessDenied perm="admin.view" />;
       default:
+        if (!hasPermission("dashboard.view") && !isSuperAdmin) {
+          return <AccessDenied perm="dashboard.view" />;
+        }
         return (
           <>
             <div className="flex items-center justify-between mb-8">
@@ -166,7 +196,7 @@ const AdminDashboard = () => {
               <RecentOrdersTable orders={stats?.recentOrders || []} />
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <Link to="/admin/projects" className="rounded-xl border border-border bg-card p-6 hover:border-primary/30 transition-colors">
                 <FolderOpen className="h-8 w-8 text-primary mb-3" />
                 <h3 className="font-display font-semibold text-foreground">Manage Projects</h3>
@@ -182,6 +212,13 @@ const AdminDashboard = () => {
                 <h3 className="font-display font-semibold text-foreground">Contact Submissions</h3>
                 <p className="text-sm text-muted-foreground mt-1">View team collaboration requests</p>
               </Link>
+              {(isSuperAdmin || hasPermission("admin.view")) && (
+                <Link to="/admin/admins" className="rounded-xl border border-border bg-card p-6 hover:border-primary/30 transition-colors">
+                  <ShieldCheck className="h-8 w-8 text-amber-500 mb-3" />
+                  <h3 className="font-display font-semibold text-foreground">Admin Management</h3>
+                  <p className="text-sm text-muted-foreground mt-1">Manage Sub Admins & permissions</p>
+                </Link>
+              )}
             </div>
 
             <Dialog open={unitsModalOpen} onOpenChange={setUnitsModalOpen}>
@@ -253,23 +290,30 @@ const AdminDashboard = () => {
         </div>
 
         <nav className="flex-1 px-3 py-4 space-y-1">
-          {sidebarLinks.map((link) => {
-            const active = location.pathname === link.to;
-            return (
-              <Link
-                key={link.to}
-                to={link.to}
-                className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors ${
-                  active
-                    ? "bg-primary/10 text-primary"
-                    : "text-muted-foreground hover:bg-secondary hover:text-foreground"
-                }`}
-              >
-                <link.icon className="h-5 w-5 flex-shrink-0" />
-                {sidebarOpen && <span className="whitespace-nowrap">{link.label}</span>}
-              </Link>
-            );
-          })}
+          {sidebarLinks
+            .filter((link) => {
+              if (link.to === "/admin/admins") {
+                return isSuperAdmin || hasPermission("admin.view");
+              }
+              return true;
+            })
+            .map((link) => {
+              const active = location.pathname === link.to;
+              return (
+                <Link
+                  key={link.to}
+                  to={link.to}
+                  className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors ${
+                    active
+                      ? "bg-primary/10 text-primary"
+                      : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  }`}
+                >
+                  <link.icon className="h-5 w-5 flex-shrink-0" />
+                  {sidebarOpen && <span className="whitespace-nowrap">{link.label}</span>}
+                </Link>
+              );
+            })}
         </nav>
 
         <div className="border-t border-border px-3 py-4">

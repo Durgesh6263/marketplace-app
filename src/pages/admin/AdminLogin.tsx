@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAuth } from "@/hooks/useAuth";
 import { useNavigate } from "react-router-dom";
-import { Lock, Mail, KeyRound, UserPlus } from "lucide-react";
+import { Lock, Mail, KeyRound } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
 const AdminLogin = () => {
@@ -26,6 +26,7 @@ const AdminLogin = () => {
       setLoading(false);
       return;
     }
+    toast({ title: "Welcome back!", description: "Signed in to Admin Portal." });
     navigate("/admin");
     setLoading(false);
   };
@@ -48,7 +49,7 @@ const AdminLogin = () => {
           <h1 className="font-display text-2xl font-bold text-foreground text-center mb-1">
             Admin Login
           </h1>
-          <p className="text-sm text-muted-foreground text-center mb-8">
+          <p className="text-sm text-muted-foreground text-center mb-6">
             Sign in to manage ProjectExchange
           </p>
 

@@ -40,9 +40,13 @@ export const useBrandingRealtime = () => {
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    const unsub = onSnapshot(doc(db, "site_branding", "default"), () => {
-      queryClient.invalidateQueries({ queryKey: ["site-branding"] });
-    });
+    const unsub = onSnapshot(
+      doc(db, "site_branding", "default"),
+      () => {
+        queryClient.invalidateQueries({ queryKey: ["site-branding"] });
+      },
+      (err) => console.warn("branding realtime error:", err.message)
+    );
 
     return () => {
       unsub();

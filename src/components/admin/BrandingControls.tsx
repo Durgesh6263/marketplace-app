@@ -9,9 +9,14 @@ import { ref, uploadBytesResumable, getDownloadURL } from "firebase/storage";
 import { useToast } from "@/hooks/use-toast";
 import { useBranding } from "@/hooks/useBranding";
 import { useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@/hooks/useAuth";
+import { logAdminActivity } from "@/lib/auditLogger";
 
 const AdminBrandingControls = () => {
   const { data: branding, isLoading } = useBranding();
+  const { isSuperAdmin, hasPermission } = useAuth();
+  const canManageBranding = isSuperAdmin || hasPermission("content.branding");
+
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [uploadingFavicon, setUploadingFavicon] = useState(false);
@@ -32,66 +37,66 @@ const AdminBrandingControls = () => {
   }
 
   const uploadFile = async (file: File, type: "logo" | "favicon") => {
+    if (!canManageBranding) {
+      toast({
+        title: "Permission Denied",
+        description: "You do not have permission to update site branding.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     const setUploading = type === "logo" ? setUploadingLogo : setUploadingFavicon;
     setUploading(true);
 
     try {
-      const ext = file.name.split(".").pop();
-      const filePath = `branding/${type}-${Date.now()}.${ext}`;
-      const storageRef = ref(storage, filePath);
+      // Read image as Data URL (instant, robust, works without storage bucket)
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = (err) => reject(new Error("Failed to read image file"));
+        reader.readAsDataURL(file);
+      });
 
-      // We use uploadBytesResumable to track progress and catch quick errors
-      const uploadTask = uploadBytesResumable(storageRef, file);
+      await setDoc(doc(db, "site_branding", "default"), {
+        [type === "logo" ? "logo_url" : "favicon_url"]: dataUrl,
+        updated_at: serverTimestamp(),
+      }, { merge: true });
 
-      uploadTask.on(
-        "state_changed",
-        (snapshot) => {
-          // Progress can be logged here if needed
-        },
-        (error) => {
-          toast({
-            title: "Storage Error",
-            description: error.message,
-            variant: "destructive",
-          });
-          setUploading(false);
-        },
-        async () => {
-          try {
-            const publicUrl = await getDownloadURL(uploadTask.snapshot.ref);
+      await logAdminActivity({
+        action: `Uploaded Website ${type === "logo" ? "Logo" : "Favicon"}`,
+        target_type: "system",
+        target_id: "site_branding",
+        target_label: type === "logo" ? "Brand Logo" : "Favicon",
+        details: { file_name: file.name, type },
+      });
 
-            await setDoc(doc(db, "site_branding", "default"), {
-              [type === "logo" ? "logo_url" : "favicon_url"]: publicUrl,
-              updated_at: serverTimestamp(),
-            }, { merge: true });
-
-            queryClient.invalidateQueries({ queryKey: ["site-branding"] });
-            toast({
-              title: `${type === "logo" ? "Logo" : "Favicon"} Updated`,
-              description: "Changes have been applied successfully.",
-            });
-          } catch (err: any) {
-            toast({
-              title: "Firestore Error",
-              description: err.message,
-              variant: "destructive",
-            });
-          } finally {
-            setUploading(false);
-          }
-        }
-      );
+      queryClient.invalidateQueries({ queryKey: ["site-branding"] });
+      toast({
+        title: `${type === "logo" ? "Logo" : "Favicon"} Updated`,
+        description: "Changes have been applied successfully.",
+      });
     } catch (err: any) {
       toast({
-        title: "Upload Initialization Failed",
+        title: "Upload Failed",
         description: err.message,
         variant: "destructive",
       });
+    } finally {
       setUploading(false);
     }
   };
 
   const saveSettings = async () => {
+    if (!canManageBranding) {
+      toast({
+        title: "Permission Denied",
+        description: "You do not have permission to modify site settings.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     setSaving(true);
 
     try {
@@ -101,6 +106,18 @@ const AdminBrandingControls = () => {
         contact_phone: contactPhone.trim(),
         updated_at: serverTimestamp(),
       }, { merge: true });
+
+      await logAdminActivity({
+        action: "Updated Site Information & Branding",
+        target_type: "system",
+        target_id: "site_branding",
+        target_label: siteName.trim(),
+        details: {
+          site_name: siteName.trim(),
+          support_email: supportEmail.trim(),
+          contact_phone: contactPhone.trim(),
+        },
+      });
 
       queryClient.invalidateQueries({ queryKey: ["site-branding"] });
       toast({
@@ -135,6 +152,15 @@ const AdminBrandingControls = () => {
         </p>
       </div>
 
+      {!canManageBranding && (
+        <div className="mb-6 rounded-xl border border-amber-500/20 bg-amber-500/10 p-4 text-sm text-amber-400">
+          <p className="font-medium">Read-Only View</p>
+          <p className="text-xs text-amber-400/80 mt-0.5">
+            You do not have permission (<span className="font-mono">content.branding</span>) to modify website logos, favicons, or contact info.
+          </p>
+        </div>
+      )}
+
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-xl border border-border bg-card p-6 space-y-4">
           <div className="flex items-center gap-2">
@@ -164,7 +190,7 @@ const AdminBrandingControls = () => {
             variant="outline-glow"
             size="sm"
             onClick={() => logoInputRef.current?.click()}
-            disabled={uploadingLogo}
+            disabled={uploadingLogo || !canManageBranding}
           >
             {uploadingLogo ? (
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -203,7 +229,7 @@ const AdminBrandingControls = () => {
             variant="outline-glow"
             size="sm"
             onClick={() => faviconInputRef.current?.click()}
-            disabled={uploadingFavicon}
+            disabled={uploadingFavicon || !canManageBranding}
           >
             {uploadingFavicon ? (
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -225,6 +251,7 @@ const AdminBrandingControls = () => {
               id="site-name"
               value={siteName}
               onChange={(e) => setSiteName(e.target.value)}
+              disabled={!canManageBranding}
             />
           </div>
           <div className="space-y-1.5">
@@ -234,6 +261,7 @@ const AdminBrandingControls = () => {
               type="email"
               value={supportEmail}
               onChange={(e) => setSupportEmail(e.target.value)}
+              disabled={!canManageBranding}
             />
           </div>
         </div>
@@ -244,10 +272,11 @@ const AdminBrandingControls = () => {
             id="contact-phone"
             value={contactPhone}
             onChange={(e) => setContactPhone(e.target.value)}
+            disabled={!canManageBranding}
           />
         </div>
 
-        <Button variant="hero" onClick={saveSettings} disabled={saving}>
+        <Button variant="hero" onClick={saveSettings} disabled={saving || !canManageBranding}>
           {saving ? (
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           ) : (

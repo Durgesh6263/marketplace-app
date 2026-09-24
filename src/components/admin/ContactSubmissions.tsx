@@ -16,6 +16,8 @@ import { collection, getDocs, updateDoc, deleteDoc, doc, orderBy, query, serverT
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
+import { useAuth } from "@/hooks/useAuth";
+import { logAdminActivity } from "@/lib/auditLogger";
 
 interface ContactSubmission {
   id: string;
@@ -37,6 +39,9 @@ const statusConfig: Record<string, { label: string; icon: React.ElementType; cla
 };
 
 const AdminContactSubmissions = () => {
+  const { isSuperAdmin, hasPermission } = useAuth();
+  const canManageSubmissions = isSuperAdmin || hasPermission("content.contact_submissions");
+
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const { toast } = useToast();
@@ -52,12 +57,31 @@ const AdminContactSubmissions = () => {
   });
 
   const updateStatus = async (id: string, status: string) => {
+    if (!canManageSubmissions) {
+      toast({
+        title: "Permission Denied",
+        description: "You do not have permission to update contact submissions.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     setUpdatingId(id);
     try {
       await updateDoc(doc(db, "contact_submissions", id), {
         status,
         updated_at: serverTimestamp()
       });
+
+      const submission = submissions.find((s) => s.id === id);
+      await logAdminActivity({
+        action: `Updated Contact Submission Status to ${status}`,
+        target_type: "system",
+        target_id: id,
+        target_label: submission?.project_title || submission?.name || "Submission",
+        details: { new_status: status, email: submission?.email },
+      });
+
       queryClient.invalidateQueries({ queryKey: ["contact-submissions"] });
       toast({ title: "Status Updated", description: `Submission marked as ${status}` });
     } catch (err: any) {
@@ -68,9 +92,28 @@ const AdminContactSubmissions = () => {
   };
 
   const deleteSubmission = async (id: string) => {
+    if (!canManageSubmissions) {
+      toast({
+        title: "Permission Denied",
+        description: "You do not have permission to delete contact submissions.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     if (!confirm("Are you sure you want to delete this submission?")) return;
     try {
+      const submission = submissions.find((s) => s.id === id);
       await deleteDoc(doc(db, "contact_submissions", id));
+
+      await logAdminActivity({
+        action: "Deleted Contact Submission",
+        target_type: "system",
+        target_id: id,
+        target_label: submission?.project_title || submission?.name || "Submission",
+        details: { email: submission?.email },
+      });
+
       queryClient.invalidateQueries({ queryKey: ["contact-submissions"] });
       toast({ title: "Deleted", description: "Contact submission removed." });
     } catch (err: any) {
@@ -214,7 +257,7 @@ const AdminContactSubmissions = () => {
                                 key={status}
                                 variant={isActive ? "default" : "outline"}
                                 size="sm"
-                                disabled={isActive || updatingId === sub.id}
+                                disabled={isActive || updatingId === sub.id || !canManageSubmissions}
                                 onClick={() => updateStatus(sub.id, status)}
                                 className={isActive ? sc.className : ""}
                               >
@@ -229,6 +272,7 @@ const AdminContactSubmissions = () => {
                             size="sm"
                             className="text-destructive hover:text-destructive"
                             onClick={() => deleteSubmission(sub.id)}
+                            disabled={!canManageSubmissions}
                           >
                             <Trash2 className="mr-1 h-3 w-3" />
                             Delete

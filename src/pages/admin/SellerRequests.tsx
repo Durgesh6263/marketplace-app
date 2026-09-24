@@ -50,6 +50,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "@/hooks/useAuth";
+import { logAdminActivity } from "@/lib/auditLogger";
 
 // Interface for Seller Onboarding Request (original collection)
 interface SellerRequest {
@@ -137,7 +138,12 @@ const AdminSellerRequests = () => {
 
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const { user } = useAuth();
+  const { user, isSuperAdmin, hasPermission } = useAuth();
+
+  const canApproveSellers = isSuperAdmin || hasPermission("sellers.approve");
+  const canDeleteSellers = isSuperAdmin || hasPermission("sellers.delete");
+  const canApproveProjects = isSuperAdmin || hasPermission("projects.approve");
+  const canRejectProjects = isSuperAdmin || hasPermission("projects.reject");
 
   // Fetch Onboarding Requests
   const { data: onboardingRequests = [], isLoading: loadingOnboarding, refetch: refetchOnboarding } = useQuery<SellerRequest[]>({
@@ -163,11 +169,23 @@ const AdminSellerRequests = () => {
 
   // Action: Onboarding request contacted status update
   const updateOnboardingStatus = async (id: string, status: string) => {
+    if (!canApproveSellers) {
+      toast({ title: "Permission Denied", description: "You do not have permission to update seller requests.", variant: "destructive" });
+      return;
+    }
     try {
       await updateDoc(doc(db, "seller_requests", id), {
         status,
         updated_at: serverTimestamp()
       });
+
+      await logAdminActivity({
+        action: `Updated Seller Request Status to ${status}`,
+        target_type: "seller",
+        target_id: id,
+        details: { status },
+      });
+
       queryClient.invalidateQueries({ queryKey: ["seller-onboarding-requests"] });
       toast({ title: "Status Updated", description: `Request marked as ${status}` });
     } catch (err: any) {
@@ -177,9 +195,20 @@ const AdminSellerRequests = () => {
 
   // Action: Delete Onboarding request
   const deleteOnboardingRequest = async (id: string) => {
+    if (!canDeleteSellers) {
+      toast({ title: "Permission Denied", description: "You do not have permission to delete seller requests.", variant: "destructive" });
+      return;
+    }
     if (!confirm("Are you sure you want to delete this onboarding request?")) return;
     try {
       await deleteDoc(doc(db, "seller_requests", id));
+
+      await logAdminActivity({
+        action: "Deleted Seller Onboarding Request",
+        target_type: "seller",
+        target_id: id,
+      });
+
       queryClient.invalidateQueries({ queryKey: ["seller-onboarding-requests"] });
       toast({ title: "Deleted", description: "Request removed." });
     } catch (err: any) {
@@ -229,6 +258,10 @@ const AdminSellerRequests = () => {
 
   // Action: Approve Project
   const handleApproveProject = async (project: DBProject) => {
+    if (!canApproveProjects) {
+      toast({ title: "Permission Denied", description: "You do not have permission to approve projects.", variant: "destructive" });
+      return;
+    }
     try {
       await updateDoc(doc(db, "projects", project.id), {
         status: "Approved",
@@ -237,6 +270,14 @@ const AdminSellerRequests = () => {
         approvedBy: user?.uid || "admin",
         approvedAt: serverTimestamp(),
         updated_at: serverTimestamp()
+      });
+
+      await logAdminActivity({
+        action: "Approved Project Submission",
+        target_type: "project",
+        target_id: project.id,
+        target_label: project.title,
+        details: { seller_id: project.seller_id, seller_name: project.seller_name },
       });
 
       // Send Notification to Seller
@@ -270,6 +311,10 @@ const AdminSellerRequests = () => {
 
   // Action: Confirm Rejection
   const handleConfirmRejection = async () => {
+    if (!canRejectProjects) {
+      toast({ title: "Permission Denied", description: "You do not have permission to reject projects.", variant: "destructive" });
+      return;
+    }
     if (!projectToReject) return;
     if (!rejectionReason.trim()) {
       toast({ title: "Rejection Reason Required", description: "Please enter a valid reason for rejecting.", variant: "destructive" });
@@ -284,6 +329,14 @@ const AdminSellerRequests = () => {
         rejectedBy: user?.uid || "admin",
         rejectedAt: serverTimestamp(),
         updated_at: serverTimestamp()
+      });
+
+      await logAdminActivity({
+        action: "Rejected Project Submission",
+        target_type: "project",
+        target_id: projectToReject.id,
+        target_label: projectToReject.title,
+        details: { reason: rejectionReason.trim(), seller_id: projectToReject.seller_id },
       });
 
       // Send Notification to Seller
@@ -442,23 +495,27 @@ const AdminSellerRequests = () => {
                               <Eye className="h-3 w-3 mr-1" />
                               View Project
                             </Button>
-                            <Button
-                              variant="hero"
-                              size="xs"
-                              onClick={() => handleApproveProject(project)}
-                            >
-                              <Check className="h-3 w-3 mr-1" />
-                              Approve
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              className="text-destructive hover:bg-destructive/10"
-                              onClick={() => handleRejectClick(project)}
-                            >
-                              <X className="h-3 w-3 mr-1" />
-                              Reject
-                            </Button>
+                            {canApproveProjects && (
+                              <Button
+                                variant="hero"
+                                size="xs"
+                                onClick={() => handleApproveProject(project)}
+                              >
+                                <Check className="h-3 w-3 mr-1" />
+                                Approve
+                              </Button>
+                            )}
+                            {canRejectProjects && (
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                className="text-destructive hover:bg-destructive/10"
+                                onClick={() => handleRejectClick(project)}
+                              >
+                                <X className="h-3 w-3 mr-1" />
+                                Reject
+                              </Button>
+                            )}
                           </div>
                         </td>
                       </motion.tr>

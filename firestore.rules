@@ -2,51 +2,185 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     
-    // User Roles Helper
-    function getUserRole(uid) {
-      return get(/databases/$(database)/documents/user_roles/$(uid)).data.role;
-    }
-    
-    // User Profiles
-    match /user_roles/{userId} {
-      allow read: if true;
-      allow create: if request.auth != null && request.auth.uid == userId && request.resource.data.role != 'admin';
-      allow update: if request.auth != null && (
-        (request.auth.uid == userId && request.resource.data.role == resource.data.role) || 
-        getUserRole(request.auth.uid) == 'admin'
-      );
-      allow delete: if request.auth != null && getUserRole(request.auth.uid) == 'admin';
+    // Auth & Role Helpers
+    function isAuthenticated() {
+      return request.auth != null;
     }
 
-    // Projects
+    function getUserDoc(uid) {
+      return get(/databases/$(database)/documents/user_roles/$(uid)).data;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.email == 'durgeshjatale@gmail.com' ||
+        (exists(/databases/$(database)/documents/user_roles/$(request.auth.uid)) && (
+          getUserDoc(request.auth.uid).get('role', '') in ['super_admin', 'admin'] ||
+          getUserDoc(request.auth.uid).get('is_super_admin', false) == true
+        ))
+      );
+    }
+
+    function isSubAdmin() {
+      return isAuthenticated() && 
+        exists(/databases/$(database)/documents/user_roles/$(request.auth.uid)) &&
+        getUserDoc(request.auth.uid).get('role', '') == 'sub_admin' && 
+        getUserDoc(request.auth.uid).get('status', '') != 'Suspended';
+    }
+
+    function hasPermission(perm) {
+      return isAuthenticated() && (
+        isSuperAdmin() || 
+        (isSubAdmin() && perm in getUserDoc(request.auth.uid).get('permissions', []))
+      );
+    }
+
+    function hasAnyPermission(perms) {
+      return isAuthenticated() && (
+        isSuperAdmin() || 
+        (isSubAdmin() && getUserDoc(request.auth.uid).get('permissions', []).hasAny(perms))
+      );
+    }
+
+    function isAdminUser() {
+      return isSuperAdmin() || isSubAdmin();
+    }
+
+    // Is the targeted record a Super Admin?
+    function isTargetSuperAdmin(targetData) {
+      return targetData.get('email', '') == 'durgeshjatale@gmail.com' ||
+             targetData.get('role', '') in ['super_admin', 'admin'] ||
+             targetData.get('is_super_admin', false) == true;
+    }
+
+    // 1. User Profiles & Roles
+    match /user_roles/{userId} {
+      allow read: if true;
+      
+      // Creating accounts:
+      // - Self registration allows only standard roles (user / seller)
+      // - ONLY Super Admin can create sub_admin accounts
+      // - NO ONE can create a super_admin account via client SDK
+      allow create: if isAuthenticated() && (
+        (request.auth.uid == userId && !(request.resource.data.get('role', '') in ['admin', 'super_admin', 'sub_admin'])) ||
+        (isSuperAdmin() && request.resource.data.get('role', '') != 'super_admin' && request.resource.data.get('is_super_admin', false) != true)
+      );
+
+      // Updating a user profile:
+      allow update: if isAuthenticated() && (
+        // Super Admin can update any account
+        isSuperAdmin() ||
+        // User can update their own profile without modifying role, status, or permissions
+        (request.auth.uid == userId && 
+         request.resource.data.role == resource.data.role && 
+         request.resource.data.get('status', 'Active') == resource.data.get('status', 'Active') && 
+         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['permissions', 'is_super_admin', 'role'])) ||
+        // Sub-Admin CANNOT modify Super Admin, CANNOT modify another Sub-Admin, and CANNOT promote anyone to super_admin
+        (!isTargetSuperAdmin(resource.data) && 
+         resource.data.get('role', '') != 'sub_admin' && 
+         resource.data.get('role', '') != 'admin' && 
+         request.resource.data.get('role', '') != 'super_admin' && 
+         request.resource.data.get('role', '') != 'admin' && 
+         request.resource.data.get('is_super_admin', false) != true && 
+         (
+           // Suspend/activate status of seller/buyer if having users.disable or sellers.disable AND not self
+           (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updated_at']) && 
+            hasAnyPermission(['users.disable', 'sellers.disable']) && 
+            request.auth.uid != userId) ||
+           // General edit of seller/buyer without changing role/permissions
+           (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'permissions', 'is_super_admin']) && 
+            hasAnyPermission(['users.edit', 'sellers.edit']))
+         )
+        )
+      );
+
+      // Deletion:
+      // - Super Admin account can NEVER be deleted!
+      // - ONLY Super Admin can delete a Sub-Admin or Admin account!
+      // - Sub-Admin can only delete seller/buyer if possessing proper deletion permissions
+      allow delete: if isAuthenticated() && 
+        !isTargetSuperAdmin(resource.data) && (
+          (resource.data.get('role', '') in ['sub_admin', 'admin'] ? isSuperAdmin() : (
+            isSuperAdmin() ||
+            (resource.data.get('role', '') == 'seller' && hasPermission('sellers.delete')) ||
+            (resource.data.get('role', '') == 'user' && hasPermission('users.delete'))
+          ))
+        );
+    }
+
+    // 2. Projects
     match /projects/{projectId} {
       allow read: if resource.data.status == 'Approved' 
-                  || (request.auth != null && (resource.data.seller_id == request.auth.uid || getUserRole(request.auth.uid) == 'admin'));
-      allow create: if request.auth != null && (getUserRole(request.auth.uid) == 'seller' || getUserRole(request.auth.uid) == 'admin');
-      allow update, delete: if request.auth != null && (
-        getUserRole(request.auth.uid) == 'admin' || 
+                  || (isAuthenticated() && (resource.data.seller_id == request.auth.uid || hasPermission('projects.view')));
+                  
+      allow create: if isAuthenticated() && (
+        getUserDoc(request.auth.uid).role == 'seller' || 
+        hasPermission('projects.create')
+      );
+      
+      allow update: if isAuthenticated() && (
+        isSuperAdmin() ||
+        hasAnyPermission(['projects.edit', 'projects.approve', 'projects.reject', 'content.featured']) ||
+        (resource.data.seller_id == request.auth.uid && resource.data.status in ['Draft', 'Rejected', 'Submitted', 'Under Review'])
+      );
+
+      allow delete: if isAuthenticated() && (
+        isSuperAdmin() ||
+        hasPermission('projects.delete') ||
         (resource.data.seller_id == request.auth.uid && resource.data.status in ['Draft', 'Rejected'])
       );
     }
 
-    // Orders
+    // 3. Orders
     match /orders/{orderId} {
-      allow read: if request.auth != null && (resource.data.seller_id == request.auth.uid || getUserRole(request.auth.uid) == 'admin');
-      allow create: if true; // Buyers can create orders
-      allow update: if request.auth != null && getUserRole(request.auth.uid) == 'admin'; // Server handles payments via API
+      allow read: if isAuthenticated() && (resource.data.seller_id == request.auth.uid || hasPermission('orders.view'));
+      allow create: if true; // Public buyers checkout
+      allow update: if isSuperAdmin() || hasPermission('orders.view'); // API verifies and updates order
     }
 
-    // Seller Notifications
+    // 4. Seller Requests (Onboarding)
+    match /seller_requests/{requestId} {
+      allow read: if isAuthenticated() && (resource.data.email == request.auth.token.email || hasPermission('sellers.view'));
+      allow create: if true; // Public seller application
+      allow update, delete: if isSuperAdmin() || hasAnyPermission(['sellers.approve', 'sellers.edit', 'sellers.delete']);
+    }
+
+    // 5. Seller Notifications
     match /seller_notifications/{notificationId} {
-      allow read: if request.auth != null && (resource.data.seller_id == request.auth.uid || getUserRole(request.auth.uid) == 'admin');
-      allow create: if request.auth != null && (request.resource.data.seller_id == request.auth.uid || getUserRole(request.auth.uid) == 'admin');
-      allow update, delete: if request.auth != null && (resource.data.seller_id == request.auth.uid || getUserRole(request.auth.uid) == 'admin');
+      allow read: if isAuthenticated() && (resource.data.seller_id == request.auth.uid || hasPermission('sellers.view'));
+      allow create: if isAuthenticated() && (request.resource.data.seller_id == request.auth.uid || isAdminUser());
+      allow update, delete: if isAuthenticated() && (resource.data.seller_id == request.auth.uid || isAdminUser());
     }
 
-    // Seller Payouts
+    // 6. Seller Payouts
     match /seller_payouts/{payoutId} {
-      allow read: if request.auth != null && (resource.data.seller_id == request.auth.uid || getUserRole(request.auth.uid) == 'admin');
-      allow write: if request.auth != null && getUserRole(request.auth.uid) == 'admin';
+      allow read: if isAuthenticated() && (resource.data.seller_id == request.auth.uid || hasPermission('payouts.view'));
+      allow write: if isSuperAdmin() || hasPermission('payouts.manage');
+    }
+
+    // 7. Site Branding & Settings
+    match /site_branding/{brandingId} {
+      allow read: if true;
+      allow write: if isSuperAdmin() || hasPermission('content.branding');
+    }
+
+    // 8. Contact Form Submissions
+    match /contact_submissions/{submissionId} {
+      allow create: if true; // Public inquiry
+      allow read, update, delete: if isSuperAdmin() || hasPermission('content.contact_submissions');
+    }
+
+    // 9. Project Ratings
+    match /project_ratings/{ratingId} {
+      allow read, create: if true;
+      allow update, delete: if isSuperAdmin() || hasAnyPermission(['reviews.edit', 'reviews.moderate']);
+    }
+
+    // 10. Admin Audit Logs (Append-only by admins, read by authorized admins, immutable)
+    match /admin_audit_logs/{logId} {
+      allow read: if isSuperAdmin() || hasPermission('admin.view');
+      allow create: if isAdminUser();
+      allow update, delete: if false; // Tamper-proof: logs cannot be altered or removed
     }
   }
 }
