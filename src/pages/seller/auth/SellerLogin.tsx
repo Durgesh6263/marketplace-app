@@ -11,15 +11,56 @@ import { doc, getDoc } from "firebase/firestore";
 import { db, auth } from "@/integrations/firebase/client";
 import Navbar from "@/components/layout/Navbar";
 import Footer from "@/components/layout/Footer";
+import { canAttemptLogin, recordFailedLogin, clearFailedLogin } from "@/lib/rateLimiter";
+
+const GoogleIcon = () => (
+  <svg className="h-4 w-4 mr-2" viewBox="0 0 24 24">
+    <path
+      fill="#4285F4"
+      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.8-2.4 3.65v3.03h3.88c2.27-2.09 3.665-5.17 3.665-9.12z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.03c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.13C3.27 21.43 7.34 24 12 24z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.28 14.29c-.25-.72-.38-1.49-.38-2.29s.13-1.57.38-2.29V6.57H1.25C.45 8.16 0 10.02 0 12s.45 3.84 1.25 5.43l4.03-3.14z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.34 0 3.27 2.57 1.25 6.57l4.03 3.14c.95-2.83 3.6-4.96 6.72-4.96z"
+    />
+  </svg>
+);
 
 const SellerLogin = () => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   
-  const { signIn, signOut } = useAuth();
+  const { signIn, signInWithGoogle, signOut } = useAuth();
   const navigate = useNavigate();
   const { toast } = useToast();
+
+  const handleGoogleLogin = async () => {
+    setGoogleLoading(true);
+    const { error } = await signInWithGoogle("seller");
+    setGoogleLoading(false);
+
+    if (error) {
+      toast({
+        title: "Google Sign-In Failed",
+        description: error.message || "Could not log in with Google.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    toast({ title: "Welcome back! 👋", description: "Logged in via Google." });
+    navigate("/seller");
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -28,27 +69,55 @@ const SellerLogin = () => {
       return;
     }
 
+    // Rate limiting check
+    const rateCheck = canAttemptLogin(email);
+    if (!rateCheck.allowed) {
+      toast({
+        title: "Login Locked",
+        description: rateCheck.message,
+        variant: "destructive",
+      });
+      return;
+    }
+
     setLoading(true);
     const { error } = await signIn(email, password);
 
     if (error) {
+      recordFailedLogin(email);
       toast({ title: "Login Failed", description: error.message || "Invalid credentials.", variant: "destructive" });
       setLoading(false);
       return;
     }
 
+    clearFailedLogin(email);
+
     // Direct role check immediately after sign in
     try {
       const currentUser = auth.currentUser;
       if (currentUser) {
+        // Reload user to verify emailVerified state
+        try {
+          await currentUser.reload();
+        } catch {
+          // ignore
+        }
+
         const docRef = doc(db, "user_roles", currentUser.uid);
         const docSnap = await getDoc(docRef);
         
-        if (docSnap.exists() && (docSnap.data().role === "seller" || docSnap.data().role === "admin")) {
-          toast({ title: "Welcome back! 👋", description: "Successfully logged in to the Seller Portal." });
+        if (docSnap.exists() && (docSnap.data().role === "seller" || docSnap.data().role === "admin" || docSnap.data().role === "super_admin")) {
+          if (!currentUser.emailVerified && docSnap.data().role === "seller") {
+            toast({
+              title: "Email Verification Required",
+              description: "Please verify your email address before continuing to the dashboard.",
+            });
+          } else {
+            toast({ title: "Welcome back! 👋", description: "Successfully logged in to the Seller Portal." });
+          }
           navigate("/seller");
         } else {
-          // Not authorized. Sign out immediately.
+          // Not authorized as seller
           await signOut();
           toast({
             title: "Access Denied",
@@ -99,11 +168,40 @@ const SellerLogin = () => {
             <h1 className="font-display text-3xl font-bold text-foreground text-center mb-1">
               Seller <span className="text-gradient-green">Login</span>
             </h1>
-            <p className="text-sm text-muted-foreground text-center mb-8">
-              Sign in to manage your project products and view earnings
+            <p className="text-sm text-muted-foreground text-center mb-6">
+              Sign in to manage your projects and view earnings
             </p>
 
-            <form onSubmit={handleSubmit} className="space-y-5">
+            {/* Continue with Google */}
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
+              className="w-full mb-6 font-display font-medium border-border hover:bg-secondary/40 transition-colors"
+              onClick={handleGoogleLogin}
+              disabled={googleLoading || loading}
+            >
+              {googleLoading ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Signing In with Google...
+                </>
+              ) : (
+                <>
+                  <GoogleIcon /> Continue with Google
+                </>
+              )}
+            </Button>
+
+            <div className="relative mb-6">
+              <div className="absolute inset-0 flex items-center">
+                <span className="w-full border-t border-border" />
+              </div>
+              <div className="relative flex justify-center text-xs uppercase">
+                <span className="bg-card px-3 text-muted-foreground font-body">Or with email</span>
+              </div>
+            </div>
+
+            <form onSubmit={handleSubmit} className="space-y-4">
               <div className="space-y-2">
                 <Label htmlFor="email">Email Address</Label>
                 <div className="relative">
@@ -149,7 +247,7 @@ const SellerLogin = () => {
                 variant="hero"
                 size="lg"
                 className="w-full mt-2 font-display font-semibold transition-all hover:glow-green"
-                disabled={loading}
+                disabled={loading || googleLoading}
               >
                 {loading ? (
                   <>

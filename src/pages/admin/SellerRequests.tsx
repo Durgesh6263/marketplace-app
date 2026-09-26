@@ -100,6 +100,8 @@ interface SellerDetails {
   name?: string;
   email?: string;
   phone?: string;
+  emailVerified?: boolean;
+  status?: string;
 }
 
 const statusConfig: Record<string, { label: string; icon: React.ElementType; className: string }> = {
@@ -260,6 +262,14 @@ const AdminSellerRequests = () => {
   const handleApproveProject = async (project: DBProject) => {
     if (!canApproveProjects) {
       toast({ title: "Permission Denied", description: "You do not have permission to approve projects.", variant: "destructive" });
+      return;
+    }
+    if (sellerDetails && !sellerDetails.emailVerified) {
+      toast({
+        title: "Unverified Seller",
+        description: "Cannot approve projects from sellers with unverified email addresses. The seller must verify their email first.",
+        variant: "destructive"
+      });
       return;
     }
     try {
@@ -710,7 +720,7 @@ const AdminSellerRequests = () => {
                 {loadingSeller ? (
                   <p className="text-xs text-muted-foreground animate-pulse font-body">Loading profile...</p>
                 ) : sellerDetails ? (
-                  <div className="grid gap-4 sm:grid-cols-3 text-sm font-body">
+                  <div className="grid gap-4 sm:grid-cols-4 text-sm font-body">
                     <div>
                       <p className="text-xs text-muted-foreground">Name</p>
                       <p className="font-medium text-foreground">{sellerDetails.name || selectedProject.seller_name || "Seller"}</p>
@@ -726,6 +736,17 @@ const AdminSellerRequests = () => {
                       <a href={`tel:${sellerDetails.phone}`} className="font-medium text-foreground hover:text-primary transition-colors underline decoration-dotted">
                         {sellerDetails.phone || "N/A"}
                       </a>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">Email Verification</p>
+                      <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold ${
+                        sellerDetails.emailVerified
+                          ? "bg-primary/10 text-primary border border-primary/20"
+                          : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
+                      }`}>
+                        {sellerDetails.emailVerified ? <CheckCircle className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
+                        {sellerDetails.emailVerified ? "Verified" : "Unverified"}
+                      </span>
                     </div>
                   </div>
                 ) : (

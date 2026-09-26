@@ -7,6 +7,13 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isEmailVerified() {
+      return isAuthenticated() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.email == 'durgeshjatale@gmail.com'
+      );
+    }
+
     function getUserDoc(uid) {
       return get(/databases/$(database)/documents/user_roles/$(uid)).data;
     }
@@ -44,6 +51,14 @@ service cloud.firestore {
 
     function isAdminUser() {
       return isSuperAdmin() || isSubAdmin();
+    }
+
+    function isVerifiedSeller() {
+      return isEmailVerified() && 
+        exists(/databases/$(database)/documents/user_roles/$(request.auth.uid)) &&
+        getUserDoc(request.auth.uid).get('role', '') == 'seller' && 
+        getUserDoc(request.auth.uid).get('status', '') != 'Suspended' &&
+        getUserDoc(request.auth.uid).get('status', '') != 'UNVERIFIED';
     }
 
     // Is the targeted record a Super Admin?
@@ -114,20 +129,20 @@ service cloud.firestore {
                   || (isAuthenticated() && (resource.data.seller_id == request.auth.uid || hasPermission('projects.view')));
                   
       allow create: if isAuthenticated() && (
-        getUserDoc(request.auth.uid).role == 'seller' || 
+        isVerifiedSeller() || 
         hasPermission('projects.create')
       );
       
       allow update: if isAuthenticated() && (
         isSuperAdmin() ||
         hasAnyPermission(['projects.edit', 'projects.approve', 'projects.reject', 'content.featured']) ||
-        (resource.data.seller_id == request.auth.uid && resource.data.status in ['Draft', 'Rejected', 'Submitted', 'Under Review'])
+        (isVerifiedSeller() && resource.data.seller_id == request.auth.uid && resource.data.status in ['Draft', 'Rejected', 'Submitted', 'Under Review'])
       );
 
       allow delete: if isAuthenticated() && (
         isSuperAdmin() ||
         hasPermission('projects.delete') ||
-        (resource.data.seller_id == request.auth.uid && resource.data.status in ['Draft', 'Rejected'])
+        (isVerifiedSeller() && resource.data.seller_id == request.auth.uid && resource.data.status in ['Draft', 'Rejected'])
       );
     }
 
@@ -147,14 +162,20 @@ service cloud.firestore {
 
     // 5. Seller Notifications
     match /seller_notifications/{notificationId} {
-      allow read: if isAuthenticated() && (resource.data.seller_id == request.auth.uid || hasPermission('sellers.view'));
+      allow read: if isAuthenticated() && (
+        (isEmailVerified() && resource.data.seller_id == request.auth.uid) || 
+        hasPermission('sellers.view')
+      );
       allow create: if isAuthenticated() && (request.resource.data.seller_id == request.auth.uid || isAdminUser());
       allow update, delete: if isAuthenticated() && (resource.data.seller_id == request.auth.uid || isAdminUser());
     }
 
     // 6. Seller Payouts
     match /seller_payouts/{payoutId} {
-      allow read: if isAuthenticated() && (resource.data.seller_id == request.auth.uid || hasPermission('payouts.view'));
+      allow read: if isAuthenticated() && (
+        (isEmailVerified() && resource.data.seller_id == request.auth.uid) || 
+        hasPermission('payouts.view')
+      );
       allow write: if isSuperAdmin() || hasPermission('payouts.manage');
     }
 

@@ -52,7 +52,8 @@ interface UserProfile {
   email: string;
   phone?: string;
   role: "user" | "seller" | "admin" | "super_admin" | "sub_admin";
-  status: "Active" | "Suspended";
+  status: "Active" | "Suspended" | "UNVERIFIED" | "PENDING";
+  emailVerified?: boolean;
   created_at?: any;
   totalProjects?: number;
   totalPurchases?: number;
@@ -136,6 +137,8 @@ const AdminUsers = () => {
         const id = d.id;
         const isSuper = data.is_super_admin === true || role === "super_admin" || email.toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase();
 
+        const isEmailVerified = data.emailVerified === true || isSuper;
+
         return {
           id,
           name: data.name || data.email?.split("@")[0] || "Anonymous",
@@ -143,6 +146,7 @@ const AdminUsers = () => {
           phone: data.phone || "",
           role,
           status: data.status || "Active",
+          emailVerified: isEmailVerified,
           created_at: data.created_at || null,
           totalProjects: role === "seller" ? (sellerProjectsMap[id] || 0) : 0,
           totalPurchases: buyerPurchasesMap[email.toLowerCase()] || 0,
@@ -470,7 +474,12 @@ const AdminUsers = () => {
     else if (roleFilter === "admin") matchRole = isSuper || isSub;
     else matchRole = true;
 
-    const matchStatus = statusFilter === "all" || u.status === statusFilter;
+    let matchStatus = true;
+    if (statusFilter === "Active") matchStatus = u.status === "Active";
+    else if (statusFilter === "Suspended") matchStatus = u.status === "Suspended";
+    else if (statusFilter === "verified") matchStatus = u.emailVerified === true;
+    else if (statusFilter === "unverified") matchStatus = u.emailVerified !== true;
+    else matchStatus = true;
     
     return matchSearch && matchRole && matchStatus;
   });
@@ -519,6 +528,8 @@ const AdminUsers = () => {
               <SelectItem value="all">All Statuses</SelectItem>
               <SelectItem value="Active">Active</SelectItem>
               <SelectItem value="Suspended">Suspended</SelectItem>
+              <SelectItem value="verified">Email: Verified</SelectItem>
+              <SelectItem value="unverified">Email: Unverified</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -544,6 +555,7 @@ const AdminUsers = () => {
                   <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground font-body">Name</th>
                   <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground font-body">Email</th>
                   <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground font-body">Role</th>
+                  <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground font-body">Email Status</th>
                   <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground font-body text-center">Projects</th>
                   <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground font-body text-center">Purchases</th>
                   <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground font-body">Join Date</th>
@@ -596,6 +608,25 @@ const AdminUsers = () => {
                             : userProfile.role === "user"
                             ? "Buyer"
                             : userProfile.role.charAt(0).toUpperCase() + userProfile.role.slice(1)}
+                        </span>
+                      </td>
+                      <td className="px-5 py-4">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium font-body ${
+                            userProfile.emailVerified
+                              ? "bg-primary/10 text-primary border border-primary/20"
+                              : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
+                          }`}
+                        >
+                          {userProfile.emailVerified ? (
+                            <>
+                              <CheckCircle className="h-3 w-3" /> Verified
+                            </>
+                          ) : (
+                            <>
+                              <AlertTriangle className="h-3 w-3" /> Unverified
+                            </>
+                          )}
                         </span>
                       </td>
                       <td className="px-5 py-4 text-center text-sm font-semibold text-foreground font-body">
@@ -760,6 +791,13 @@ const AdminUsers = () => {
                   <p className="text-xs uppercase tracking-wider text-muted-foreground mb-1">Account Role</p>
                   <p className="text-sm font-semibold text-foreground capitalize">
                     {selectedUser.role === "user" ? "Buyer" : selectedUser.role}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-wider text-muted-foreground mb-1">Email Verification</p>
+                  <p className={`text-sm font-semibold flex items-center gap-1.5 ${selectedUser.emailVerified ? "text-primary" : "text-amber-400"}`}>
+                    {selectedUser.emailVerified ? <CheckCircle className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
+                    {selectedUser.emailVerified ? "Verified (Confirmed)" : "Unverified (Pending)"}
                   </p>
                 </div>
                 <div>
