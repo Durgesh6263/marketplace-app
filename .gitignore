@@ -1,3 +1,31 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Production and build outputs
+dist/
+dist-ssr/
+build/
+.vercel/
+
+# Environment files and credentials
+.env
+.env.*
+!.env.example
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Private keys, certificates, service accounts
+*.pem
+*.key
+*.cert
+*.crt
+serviceAccount*.json
+serviceAccountKey.json
+
 # Logs
 logs
 *.log
@@ -7,17 +35,10 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
-*.local
-.env
-serviceAccountKey.json
-
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
-.idea
+.idea/
 .DS_Store
 *.suo
 *.ntvs*
@@ -25,6 +46,7 @@ serviceAccountKey.json
 *.sln
 *.sw?
 
-# Temporary files
+# Temporary files and scratch
 vite.config.ts.timestamp*
 scratch*.js
+scratch/

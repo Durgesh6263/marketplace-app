@@ -6,15 +6,21 @@ import * as crypto from "crypto";
 admin.initializeApp();
 const db = admin.firestore();
 
-// Initialize Razorpay (store these in Firebase environment config or Secret Manager)
-const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID || "",
-  key_secret: process.env.RAZORPAY_KEY_SECRET || "",
-});
-
 export const createOrder = functions.https.onCall(async (request: any) => {
   const data = request.data || request;
   const { project_id, buyer_email, buyer_name, buyer_phone } = data;
+
+  const keyId = process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+
+  if (!keyId || !keySecret) {
+    throw new functions.https.HttpsError("failed-precondition", "Razorpay credentials are not configured");
+  }
+
+  const razorpay = new Razorpay({
+    key_id: keyId,
+    key_secret: keySecret,
+  });
 
   try {
     // 1. Fetch project price
@@ -47,7 +53,7 @@ export const createOrder = functions.https.onCall(async (request: any) => {
     return {
       order_id: orderRef.id,
       razorpay_order_id: order.id,
-      razorpay_key_id: process.env.RAZORPAY_KEY_ID || "",
+      razorpay_key_id: keyId,
       amount,
       currency: "INR",
       project_title: project!.title
@@ -61,10 +67,15 @@ export const verifyPayment = functions.https.onCall(async (request: any) => {
   const data = request.data || request;
   const { razorpay_order_id, razorpay_payment_id, razorpay_signature, order_id } = data;
 
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+  if (!keySecret) {
+    throw new functions.https.HttpsError("failed-precondition", "Razorpay key secret is not configured");
+  }
+
   try {
     const body = razorpay_order_id + "|" + razorpay_payment_id;
     const expectedSignature = crypto
-      .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET || "")
+      .createHmac("sha256", keySecret)
       .update(body.toString())
       .digest("hex");
 

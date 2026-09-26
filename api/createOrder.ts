@@ -6,13 +6,19 @@ import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 // Initialize Firebase Admin if it hasn't been already
 if (!getApps().length) {
   try {
-    initializeApp({
-      credential: cert({
-        projectId: process.env.VITE_FIREBASE_PROJECT_ID,
-        clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-        privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
-      }),
-    });
+    const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
+    const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
+    const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n');
+
+    if (projectId && clientEmail && privateKey) {
+      initializeApp({
+        credential: cert({
+          projectId,
+          clientEmail,
+          privateKey,
+        }),
+      });
+    }
   } catch (error: any) {
     console.error('Firebase admin initialization error in createOrder:', error);
   }
@@ -32,9 +38,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ success: false, message: "Missing required fields" });
     }
 
+    const razorpayKeyId = process.env.RAZORPAY_KEY_ID;
+    const razorpayKeySecret = process.env.RAZORPAY_KEY_SECRET;
+
+    if (!razorpayKeyId || !razorpayKeySecret) {
+      console.error("Missing RAZORPAY_KEY_ID or RAZORPAY_KEY_SECRET in server environment variables");
+      return res.status(500).json({ success: false, message: "Payment service configuration error" });
+    }
+
     const razorpay = new Razorpay({
-      key_id: process.env.RAZORPAY_KEY_ID || "",
-      key_secret: process.env.RAZORPAY_KEY_SECRET || "",
+      key_id: razorpayKeyId,
+      key_secret: razorpayKeySecret,
     });
 
     const projectRef = db.collection("projects").doc(project_id);
@@ -72,7 +86,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       data: {
         order_id: orderRef.id,
         razorpay_order_id: order.id,
-        razorpay_key_id: process.env.RAZORPAY_KEY_ID || "",
+        razorpay_key_id: razorpayKeyId,
         amount,
         currency: "INR",
         project_title: project!.title
