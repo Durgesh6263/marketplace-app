@@ -8,10 +8,7 @@ service cloud.firestore {
     }
 
     function isEmailVerified() {
-      return isAuthenticated() && (
-        request.auth.token.email_verified == true ||
-        request.auth.token.email == 'durgeshjatale@gmail.com'
-      );
+      return isAuthenticated() && request.auth.token.email_verified == true;
     }
 
     function getUserDoc(uid) {
@@ -19,9 +16,10 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isAuthenticated() && (
+      return isEmailVerified() && (
         request.auth.token.email == 'durgeshjatale@gmail.com' ||
-        (exists(/databases/$(database)/documents/user_roles/$(request.auth.uid)) && (
+        (exists(/databases/$(database)/documents/user_roles/$(request.auth.uid)) &&
+         getUserDoc(request.auth.uid).get('status', '') != 'Suspended' && (
           getUserDoc(request.auth.uid).get('role', '') in ['super_admin', 'admin'] ||
           getUserDoc(request.auth.uid).get('is_super_admin', false) == true
         ))
@@ -29,10 +27,11 @@ service cloud.firestore {
     }
 
     function isSubAdmin() {
-      return isAuthenticated() && 
+      return isEmailVerified() && 
         exists(/databases/$(database)/documents/user_roles/$(request.auth.uid)) &&
         getUserDoc(request.auth.uid).get('role', '') == 'sub_admin' && 
-        getUserDoc(request.auth.uid).get('status', '') != 'Suspended';
+        getUserDoc(request.auth.uid).get('status', '') != 'Suspended' &&
+        getUserDoc(request.auth.uid).get('status', '') != 'UNVERIFIED';
     }
 
     function hasPermission(perm) {
@@ -70,49 +69,77 @@ service cloud.firestore {
 
     // 1. User Profiles & Roles
     match /user_roles/{userId} {
-      allow read: if true;
+      // Restricted: prevents public PII exposure (email, phone, role, permissions)
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isAdminUser());
       
       // Creating accounts:
-      // - Self registration allows only standard roles (user / seller)
+      // - Self registration allows only standard roles (user / seller) bound to own UID & verified/matching email
       // - ONLY Super Admin can create sub_admin accounts
       // - NO ONE can create a super_admin account via client SDK
       allow create: if isAuthenticated() && (
-        (request.auth.uid == userId && !(request.resource.data.get('role', '') in ['admin', 'super_admin', 'sub_admin'])) ||
-        (isSuperAdmin() && request.resource.data.get('role', '') != 'super_admin' && request.resource.data.get('is_super_admin', false) != true)
+        (
+          request.auth.uid == userId &&
+          request.resource.data.get('role', '') in ['user', 'seller'] &&
+          request.resource.data.get('is_super_admin', false) == false &&
+          request.resource.data.get('permissions', []).size() == 0 &&
+          request.resource.data.get('status', 'Active') in ['Active', 'ACTIVE', 'UNVERIFIED', 'PENDING'] &&
+          request.resource.data.get('email', '') is string &&
+          request.resource.data.get('email', '').lower() == request.auth.token.email.lower()
+        ) ||
+        (
+          isSuperAdmin() &&
+          request.resource.data.get('role', '') == 'sub_admin' &&
+          request.resource.data.get('is_super_admin', false) == false
+        )
       );
 
       // Updating a user profile:
       allow update: if isAuthenticated() && (
         // Super Admin can update any account
         isSuperAdmin() ||
-        // User can update their own profile without modifying role, status, or permissions
-        (request.auth.uid == userId && 
-         request.resource.data.role == resource.data.role && 
-         request.resource.data.get('status', 'Active') == resource.data.get('status', 'Active') && 
-         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['permissions', 'is_super_admin', 'role'])) ||
-        // Sub-Admin CANNOT modify Super Admin, CANNOT modify another Sub-Admin, and CANNOT promote anyone to super_admin
-        (!isTargetSuperAdmin(resource.data) && 
-         resource.data.get('role', '') != 'sub_admin' && 
-         resource.data.get('role', '') != 'admin' && 
-         request.resource.data.get('role', '') != 'super_admin' && 
-         request.resource.data.get('role', '') != 'admin' && 
-         request.resource.data.get('is_super_admin', false) != true && 
-         (
-           // Suspend/activate status of seller/buyer if having users.disable or sellers.disable AND not self
-           (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updated_at']) && 
-            hasAnyPermission(['users.disable', 'sellers.disable']) && 
-            request.auth.uid != userId) ||
-           // General edit of seller/buyer without changing role/permissions
-           (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'permissions', 'is_super_admin']) && 
-            hasAnyPermission(['users.edit', 'sellers.edit']))
-         )
+        // User can update their own profile without modifying role, email, permissions, or privilege flags;
+        // status self-update allowed ONLY to flip UNVERIFIED -> ACTIVE once Firebase Auth verifies email.
+        (
+          request.auth.uid == userId &&
+          request.resource.data.get('role', '') == resource.data.get('role', '') &&
+          request.resource.data.get('email', '') == resource.data.get('email', '') &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['permissions', 'is_super_admin', 'role', 'email']) &&
+          (
+            request.resource.data.get('status', 'Active') == resource.data.get('status', 'Active') ||
+            (
+              isEmailVerified() &&
+              resource.data.get('status', '') == 'UNVERIFIED' &&
+              request.resource.data.get('status', '') == 'ACTIVE' &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['emailVerified', 'status', 'updated_at'])
+            )
+          )
+        ) ||
+        // Sub-Admin CANNOT modify Super Admin, Admin, or another Sub-Admin, and CANNOT escalate roles/permissions
+        (
+          !isTargetSuperAdmin(resource.data) &&
+          resource.data.get('role', '') != 'sub_admin' &&
+          resource.data.get('role', '') != 'admin' &&
+          request.resource.data.get('role', '') == resource.data.get('role', '') &&
+          request.resource.data.get('email', '') == resource.data.get('email', '') &&
+          request.resource.data.get('is_super_admin', false) == false &&
+          (
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updated_at']) &&
+              hasAnyPermission(['users.disable', 'sellers.disable']) &&
+              request.auth.uid != userId
+            ) ||
+            (
+              !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'permissions', 'is_super_admin', 'email']) &&
+              hasAnyPermission(['users.edit', 'sellers.edit'])
+            )
+          )
         )
       );
 
       // Deletion:
-      // - Super Admin account can NEVER be deleted!
-      // - ONLY Super Admin can delete a Sub-Admin or Admin account!
-      // - Sub-Admin can only delete seller/buyer if possessing proper deletion permissions
+      // - Super Admin account can NEVER be deleted via client SDK
+      // - ONLY Super Admin can delete a Sub-Admin or Admin account
+      // - Sub-Admin can only delete seller/buyer with matching role-specific delete permission
       allow delete: if isAuthenticated() && 
         !isTargetSuperAdmin(resource.data) && (
           (resource.data.get('role', '') in ['sub_admin', 'admin'] ? isSuperAdmin() : (
@@ -125,18 +152,84 @@ service cloud.firestore {
 
     // 2. Projects
     match /projects/{projectId} {
-      allow read: if resource.data.status == 'Approved' 
+      allow read: if (resource.data.status == 'Approved' && resource.data.is_published == true)
                   || (isAuthenticated() && (resource.data.seller_id == request.auth.uid || hasPermission('projects.view')));
                   
       allow create: if isAuthenticated() && (
-        isVerifiedSeller() || 
-        hasPermission('projects.create')
+        isSuperAdmin() ||
+        (
+          isVerifiedSeller() &&
+          request.resource.data.seller_id == request.auth.uid &&
+          request.resource.data.get('status', 'Draft') in ['Draft', 'Submitted'] &&
+          request.resource.data.get('is_published', false) == false &&
+          request.resource.data.get('title', '') is string &&
+          request.resource.data.get('title', '').size() > 0 &&
+          request.resource.data.get('title', '').size() <= 200 &&
+          request.resource.data.get('price', 0) is number &&
+          request.resource.data.get('price', 0) > 0 &&
+          request.resource.data.get('total_sales', 0) == 0 &&
+          request.resource.data.get('rating', 0) == 0 &&
+          request.resource.data.get('total_ratings', 0) == 0
+        ) || 
+        (
+          hasPermission('projects.create') &&
+          request.resource.data.get('price', 0) is number &&
+          request.resource.data.get('price', 0) > 0 &&
+          (
+            (request.resource.data.get('status', 'Draft') != 'Approved' && request.resource.data.get('is_published', false) == false) ||
+            hasPermission('projects.approve')
+          )
+        )
       );
       
       allow update: if isAuthenticated() && (
         isSuperAdmin() ||
-        hasAnyPermission(['projects.edit', 'projects.approve', 'projects.reject', 'content.featured']) ||
-        (isVerifiedSeller() && resource.data.seller_id == request.auth.uid && resource.data.status in ['Draft', 'Rejected', 'Submitted', 'Under Review'])
+        // Sub-admin updates enforce explicit permission per sensitive state change
+        (
+          isSubAdmin() &&
+          // Only Super Admin may alter pricing or ownership on already-Approved projects
+          (
+            resource.data.status != 'Approved' ||
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['price', 'seller_id', 'total_sales'])
+          ) &&
+          // Approving/publishing requires projects.approve
+          (
+            (request.resource.data.get('status', '') != 'Approved' && request.resource.data.get('is_published', false) != true) ||
+            (request.resource.data.get('status', '') == resource.data.get('status', '') && request.resource.data.get('is_published', false) == resource.data.get('is_published', false)) ||
+            hasPermission('projects.approve')
+          ) &&
+          // Rejecting requires projects.reject
+          (
+            request.resource.data.get('status', '') != 'Rejected' ||
+            request.resource.data.get('status', '') == resource.data.get('status', '') ||
+            hasPermission('projects.reject')
+          ) &&
+          hasAnyPermission(['projects.edit', 'projects.approve', 'projects.reject', 'content.featured']) &&
+          request.resource.data.get('price', 1) is number &&
+          request.resource.data.get('price', 1) > 0
+        ) ||
+        // Verified seller may only revise own non-Approved submissions; cannot self-approve, publish, or alter ownership/stats
+        (
+          isVerifiedSeller() &&
+          resource.data.seller_id == request.auth.uid &&
+          request.resource.data.seller_id == resource.data.seller_id &&
+          resource.data.status in ['Draft', 'Rejected', 'Submitted', 'Under Review'] &&
+          request.resource.data.get('status', 'Draft') in ['Draft', 'Submitted'] &&
+          request.resource.data.get('is_published', false) == false &&
+          request.resource.data.get('title', '') is string &&
+          request.resource.data.get('title', '').size() > 0 &&
+          request.resource.data.get('title', '').size() <= 200 &&
+          request.resource.data.get('price', 0) is number &&
+          request.resource.data.get('price', 0) > 0 &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'seller_id',
+            'total_sales',
+            'rating',
+            'total_ratings',
+            'approved_at',
+            'approved_by'
+          ])
+        )
       );
 
       allow delete: if isAuthenticated() && (
@@ -146,17 +239,35 @@ service cloud.firestore {
       );
     }
 
-    // 3. Orders
+    // 2b. Private Project Download Secrets (Server Admin SDK only)
+    match /project_secrets/{projectId} {
+      allow read, write: if false;
+    }
+
+    // 2c. Payment Deduplication Ledger (Server Admin SDK only)
+    match /payment_ledger/{paymentId} {
+      allow read, write: if false;
+    }
+
+    // 3. Orders (Created & updated exclusively by server-side Admin SDK)
     match /orders/{orderId} {
-      allow read: if isAuthenticated() && (resource.data.seller_id == request.auth.uid || hasPermission('orders.view'));
-      allow create: if true; // Public buyers checkout
-      allow update: if isSuperAdmin() || hasPermission('orders.view'); // API verifies and updates order
+      allow read: if isAuthenticated() && (
+        resource.data.seller_id == request.auth.uid ||
+        resource.data.get('buyer_uid', '') == request.auth.uid ||
+        hasPermission('orders.view')
+      );
+      allow create, update, delete: if false;
     }
 
     // 4. Seller Requests (Onboarding)
     match /seller_requests/{requestId} {
-      allow read: if isAuthenticated() && (resource.data.email == request.auth.token.email || hasPermission('sellers.view'));
-      allow create: if true; // Public seller application
+      allow read: if isAuthenticated() && (
+        (isEmailVerified() && resource.data.email == request.auth.token.email) ||
+        hasPermission('sellers.view')
+      );
+      allow create: if request.resource.data.get('email', '') is string &&
+                    request.resource.data.get('email', '').size() <= 255 &&
+                    request.resource.data.get('status', 'pending') in ['pending', 'Pending'];
       allow update, delete: if isSuperAdmin() || hasAnyPermission(['sellers.approve', 'sellers.edit', 'sellers.delete']);
     }
 
@@ -187,20 +298,32 @@ service cloud.firestore {
 
     // 8. Contact Form Submissions
     match /contact_submissions/{submissionId} {
-      allow create: if true; // Public inquiry
+      allow create: if request.resource.data.get('name', '') is string &&
+                    request.resource.data.get('name', '').size() <= 100 &&
+                    request.resource.data.get('email', '') is string &&
+                    request.resource.data.get('email', '').size() <= 255 &&
+                    request.resource.data.get('project_title', '') is string &&
+                    request.resource.data.get('project_title', '').size() <= 200 &&
+                    request.resource.data.get('project_description', '') is string &&
+                    request.resource.data.get('project_description', '').size() <= 2000;
       allow read, update, delete: if isSuperAdmin() || hasPermission('content.contact_submissions');
     }
 
     // 9. Project Ratings
     match /project_ratings/{ratingId} {
-      allow read, create: if true;
+      allow read: if true;
+      allow create: if request.resource.data.get('project_id', '') is string &&
+                    request.resource.data.get('session_id', '') is string &&
+                    request.resource.data.get('rating', 0) is number &&
+                    request.resource.data.get('rating', 0) >= 1 &&
+                    request.resource.data.get('rating', 0) <= 5;
       allow update, delete: if isSuperAdmin() || hasAnyPermission(['reviews.edit', 'reviews.moderate']);
     }
 
     // 10. Admin Audit Logs (Append-only by admins, read by authorized admins, immutable)
     match /admin_audit_logs/{logId} {
       allow read: if isSuperAdmin() || hasPermission('admin.view');
-      allow create: if isAdminUser();
+      allow create: if isAdminUser() && request.resource.data.get('admin_id', '') == request.auth.uid;
       allow update, delete: if false; // Tamper-proof: logs cannot be altered or removed
     }
   }

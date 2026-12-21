@@ -52,7 +52,8 @@ export const useProjectsRealtime = () => {
 
     const q = query(
       collection(db, "projects"),
-      where("status", "==", "Approved")
+      where("status", "==", "Approved"),
+      where("is_published", "==", true)
     );
     const unsubscribe = onSnapshot(q, (snapshot) => {
       snapshot.docChanges().forEach((change) => {
@@ -106,7 +107,8 @@ export const useProjects = () => {
     queryFn: async (): Promise<Project[]> => {
       const q = query(
         collection(db, "projects"),
-        where("status", "==", "Approved")
+        where("status", "==", "Approved"),
+        where("is_published", "==", true)
       );
       const snapshot = await getDocs(q);
       const docs = snapshot.docs.map(doc => mapToProject(doc.id, doc.data() as DBProject));

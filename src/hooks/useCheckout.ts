@@ -59,6 +59,9 @@ export const useCheckout = () => {
       }
 
       const data = await response.json();
+      if (response.status === 503 || data.code === 'CHECKOUT_DISABLED') {
+        throw new Error(data.message || 'Checkout is temporarily unavailable for maintenance.');
+      }
       if (!response.ok || !data.success) throw new Error(data.message || 'Failed to create order');
       return data.data as OrderResponse;
     },

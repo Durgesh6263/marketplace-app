@@ -1,14 +1,16 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { db } from "@/integrations/firebase/client";
-import { collection, onSnapshot } from "firebase/firestore";
+import { collection, onSnapshot, query, where } from "firebase/firestore";
 import { useProjectsRealtime } from "@/hooks/useProjects";
 import { useBrandingRealtime, useBrandingSync, useBranding } from "@/hooks/useBranding";
+import { useAuth } from "@/hooks/useAuth";
 
-const useSellerRequestsRealtime = () => {
+const useSellerRequestsRealtime = (enabled: boolean) => {
   const queryClient = useQueryClient();
 
   useEffect(() => {
+    if (!enabled) return;
     const unsub = onSnapshot(
       collection(db, "seller_requests"),
       () => {
@@ -18,15 +20,19 @@ const useSellerRequestsRealtime = () => {
     );
 
     return () => unsub();
-  }, [queryClient]);
+  }, [enabled, queryClient]);
 };
 
-const useOrdersRealtime = () => {
+const useOrdersRealtime = (enabled: boolean, sellerUid: string | null) => {
   const queryClient = useQueryClient();
 
   useEffect(() => {
+    if (!enabled) return;
+    const ordersTarget = sellerUid
+      ? query(collection(db, "orders"), where("seller_id", "==", sellerUid))
+      : collection(db, "orders");
     const unsub = onSnapshot(
-      collection(db, "orders"),
+      ordersTarget,
       () => {
         queryClient.invalidateQueries({ queryKey: ["projects"] });
         queryClient.invalidateQueries({ queryKey: ["project"] });
@@ -35,13 +41,14 @@ const useOrdersRealtime = () => {
     );
 
     return () => unsub();
-  }, [queryClient]);
+  }, [enabled, sellerUid, queryClient]);
 };
 
-const useContactSubmissionsRealtime = () => {
+const useContactSubmissionsRealtime = (enabled: boolean) => {
   const queryClient = useQueryClient();
 
   useEffect(() => {
+    if (!enabled) return;
     const unsub = onSnapshot(
       collection(db, "contact_submissions"),
       () => {
@@ -51,16 +58,23 @@ const useContactSubmissionsRealtime = () => {
     );
 
     return () => unsub();
-  }, [queryClient]);
+  }, [enabled, queryClient]);
 };
 
 const RealtimeProvider = ({ children }: { children: React.ReactNode }) => {
   const { data: branding } = useBranding();
+  const { user, isAdmin, isSeller, hasPermission, loading } = useAuth();
+
+  const canViewSellerRequests = !loading && Boolean(user) && isAdmin && hasPermission("sellers.view");
+  const canViewAllOrders = !loading && Boolean(user) && isAdmin && hasPermission("orders.view");
+  const canViewOrders = canViewAllOrders || (!loading && Boolean(user) && isSeller);
+  const sellerOrdersUid = !canViewAllOrders && isSeller && user ? user.uid : null;
+  const canViewContacts = !loading && Boolean(user) && isAdmin && hasPermission("content.contact_submissions");
 
   useProjectsRealtime();
-  useSellerRequestsRealtime();
-  useOrdersRealtime();
-  useContactSubmissionsRealtime();
+  useSellerRequestsRealtime(canViewSellerRequests);
+  useOrdersRealtime(canViewOrders, sellerOrdersUid);
+  useContactSubmissionsRealtime(canViewContacts);
   useBrandingRealtime();
   useBrandingSync(branding?.favicon_url, branding?.site_name);
 

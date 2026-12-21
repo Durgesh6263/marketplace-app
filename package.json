@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:security": "npx -y firebase-tools@15.29.0 emulators:exec --project demo-lastminute-audit --only auth,firestore \"npx vitest run --config vitest.security.config.ts\"",
     "scan:secrets": "node scripts/scan-secrets.js",
     "security-check": "node scripts/scan-secrets.js"
   },
@@ -71,6 +72,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",
+    "@firebase/rules-unit-testing": "^5.0.2",
     "@tailwindcss/typography": "^0.5.16",
     "@testing-library/jest-dom": "^6.6.0",
     "@testing-library/react": "^16.0.0",

@@ -10,7 +10,7 @@ import {
   updateProfile,
   User 
 } from "firebase/auth";
-import { doc, getDoc, setDoc, updateDoc, collection, query, where, getDocs } from "firebase/firestore";
+import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
 import { sendPasswordResetEmail } from "firebase/auth";
 import { 
   PermissionKey, 
@@ -63,13 +63,18 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [userRole, setUserRole] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const isEmailVerified = (user?.emailVerified ?? false) || isSuperAdminState || isAdmin;
+  const isEmailVerified = (user?.emailVerified ?? false);
 
   const applyUserProfile = (data: any, emailOverride?: string | null) => {
-    const userEmail = (emailOverride || auth.currentUser?.email || "").toLowerCase();
-    const isPrimarySuperAdmin = userEmail === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase();
+    const authUser = auth.currentUser;
+    const userEmail = (emailOverride || authUser?.email || "").toLowerCase();
+    const emailVerifiedNow = authUser?.emailVerified === true;
+    const isPrimarySuperAdmin =
+      emailVerifiedNow && userEmail === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase();
     const role = isPrimarySuperAdmin ? "super_admin" : (data?.role || "user");
-    const isSuper = isPrimarySuperAdmin || checkIsSuperAdmin(role, data?.is_super_admin, userEmail);
+    const isSuper =
+      isPrimarySuperAdmin ||
+      (emailVerifiedNow && checkIsSuperAdmin(role, data?.is_super_admin, userEmail));
     const isSub = !isPrimarySuperAdmin && role === "sub_admin";
     const userPerms: PermissionKey[] = isSuper ? getAllPermissions() : (Array.isArray(data?.permissions) ? data.permissions : []);
 
@@ -84,7 +89,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     const rawStatus = (data?.status || "").toUpperCase();
     if (rawStatus === "SUSPENDED") {
       setSellerStatusState("SUSPENDED");
-    } else if (rawStatus === "UNVERIFIED" || (!data?.emailVerified && !auth.currentUser?.emailVerified && role === "seller")) {
+    } else if (rawStatus === "UNVERIFIED" || (!data?.emailVerified && !emailVerifiedNow && role === "seller")) {
       setSellerStatusState("UNVERIFIED");
     } else if (rawStatus === "PENDING") {
       setSellerStatusState("PENDING");
@@ -125,7 +130,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           return;
         }
 
-        // Auto-heal verified email in Firestore if currentUser.emailVerified is true
+        // Auto-heal verified email in Firestore only when Auth token confirms emailVerified
         if (currentUser.emailVerified && (data.status === "UNVERIFIED" || !data.emailVerified)) {
           await updateDoc(docRef, {
             emailVerified: true,
@@ -139,16 +144,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         applyUserProfile(data, currentUser.email);
         setUser(currentUser);
       } else {
-        if (isPrimary) {
-          await setDoc(docRef, {
-            role: "super_admin",
-            is_super_admin: true,
-            email: PRIMARY_SUPER_ADMIN_EMAIL,
-            name: "Durgesh (Super Admin)",
-            status: "Active",
-            emailVerified: true,
-            created_at: new Date().toISOString()
-          }, { merge: true });
+        // Never self-assign privileged roles from the client SDK; super_admin docs must be provisioned server-side.
+        if (isPrimary && currentUser.emailVerified) {
           applyUserProfile({ role: "super_admin", is_super_admin: true }, currentUser.email);
         } else {
           setUserRole("user");
@@ -170,21 +167,11 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       if (currentUser) {
         try {
-          const isPrimary = (currentUser.email || "").toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase();
+          const isPrimary =
+            currentUser.emailVerified &&
+            (currentUser.email || "").toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase();
           const docRef = doc(db, "user_roles", currentUser.uid);
           const docSnap = await getDoc(docRef);
-
-          if (isPrimary && (!docSnap.exists() || docSnap.data()?.role !== "super_admin")) {
-            await setDoc(docRef, {
-              role: "super_admin",
-              is_super_admin: true,
-              email: PRIMARY_SUPER_ADMIN_EMAIL,
-              name: "Durgesh (Super Admin)",
-              status: "Active",
-              emailVerified: true,
-              updated_at: new Date().toISOString(),
-            }, { merge: true });
-          }
 
           if (docSnap.exists() && docSnap.data().status === "Suspended" && !isPrimary) {
             await firebaseSignOut(auth);
@@ -194,7 +181,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
             setUser(currentUser);
             if (docSnap.exists()) {
               const data = docSnap.data();
-              // Auto-sync email verification status
+              // Auto-sync email verification status only when Auth confirms verification
               if (currentUser.emailVerified && (data.status === "UNVERIFIED" || !data.emailVerified)) {
                 try {
                   await updateDoc(docRef, {
@@ -223,7 +210,6 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           }
         } catch (error) {
           console.error("Error checking user role on auth state change:", error);
-          setUser(currentUser);
           resetUserState();
           setUser(currentUser);
         }
@@ -238,35 +224,26 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
   const signIn = async (email: string, password: string) => {
     try {
-      const isPrimary = email.trim().toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase();
       const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
-
-      if (isPrimary) {
-        await setDoc(doc(db, "user_roles", userCredential.user.uid), {
-          role: "super_admin",
-          is_super_admin: true,
-          email: PRIMARY_SUPER_ADMIN_EMAIL,
-          name: "Durgesh (Super Admin)",
-          status: "Active",
-          emailVerified: true,
-          updated_at: new Date().toISOString(),
-        }, { merge: true });
-      }
-
-      // Check suspension and update profile
-      const docRef = doc(db, "user_roles", userCredential.user.uid);
-      const docSnap = await getDoc(docRef);
-      if (docSnap.exists() && docSnap.data().status === "Suspended" && !isPrimary) {
-        await firebaseSignOut(auth);
-        resetUserState();
-        return { error: new Error("Your account has been suspended by the administrator.") };
-      }
 
       // Reload auth to obtain fresh emailVerified state
       try {
         await userCredential.user.reload();
       } catch (e) {
         // Continue
+      }
+
+      const isPrimary =
+        userCredential.user.emailVerified &&
+        (userCredential.user.email || "").toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase();
+
+      // Check suspension and load profile using authenticated UID only
+      const docRef = doc(db, "user_roles", userCredential.user.uid);
+      const docSnap = await getDoc(docRef);
+      if (docSnap.exists() && docSnap.data().status === "Suspended" && !isPrimary) {
+        await firebaseSignOut(auth);
+        resetUserState();
+        return { error: new Error("Your account has been suspended by the administrator.") };
       }
 
       if (docSnap.exists()) {
@@ -280,40 +257,15 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           data.emailVerified = true;
           data.status = "ACTIVE";
         }
-        applyUserProfile(data, email);
+        applyUserProfile(data, userCredential.user.email);
       } else if (isPrimary) {
-        applyUserProfile({ role: "super_admin", is_super_admin: true }, email);
+        applyUserProfile({ role: "super_admin", is_super_admin: true }, userCredential.user.email);
+      } else {
+        applyUserProfile({ role: "user" }, userCredential.user.email);
       }
       setUser(userCredential.user);
       return { error: null };
     } catch (error: any) {
-      // Auto-provision primary Super Admin if account doesn't exist in Firebase Auth yet
-      const isPrimary = email.trim().toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase();
-      if (
-        isPrimary &&
-        (error.code === "auth/user-not-found" || error.code === "auth/invalid-credential" || error.code === "auth/invalid-login-credentials")
-      ) {
-        try {
-          const createCred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-          await setDoc(doc(db, "user_roles", createCred.user.uid), {
-            role: "super_admin",
-            is_super_admin: true,
-            email: PRIMARY_SUPER_ADMIN_EMAIL,
-            name: "Durgesh (Super Admin)",
-            status: "Active",
-            emailVerified: true,
-            created_at: new Date().toISOString(),
-          }, { merge: true });
-          applyUserProfile({ role: "super_admin", is_super_admin: true }, email);
-          setUser(createCred.user);
-          return { error: null };
-        } catch (createErr: any) {
-          if (createErr.code === "auth/email-already-in-use") {
-            return { error: new Error("Invalid password for Super Admin account.") };
-          }
-          return { error: createErr };
-        }
-      }
       return { error };
     }
   };
@@ -344,14 +296,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         return { error: new Error(emailValidation.error) };
       }
 
-      // 2. Prevent duplicate seller profiles in database
-      const existingQuery = query(collection(db, "user_roles"), where("email", "==", normalizedEmail));
-      const existingSnap = await getDocs(existingQuery);
-      if (!existingSnap.empty) {
-        return { error: new Error("An account with this email address already exists. Please log in.") };
-      }
-
-      // 3. Create user in Firebase Auth
+      // 2. Create user in Firebase Auth (Firebase Auth enforces unique emails via auth/email-already-in-use)
       const userCredential = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
       
       // Update display name
@@ -476,22 +421,15 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         }
         applyUserProfile(data, normalizedEmail);
       } else {
-        // Prevent duplicate seller profiles by email lookup
-        const existingQuery = query(collection(db, "user_roles"), where("email", "==", normalizedEmail));
-        const existingSnap = await getDocs(existingQuery);
-        
-        let initialRole = targetRole;
-        if (!existingSnap.empty) {
-          initialRole = existingSnap.docs[0].data().role || targetRole;
-        }
-
+        // Strictly restrict self-created Google profiles to standard roles using authenticated UID only
+        const initialRole: "seller" | "user" = targetRole === "seller" ? "seller" : "user";
         const newProfile = {
           role: initialRole,
           name: googleUser.displayName || normalizedEmail.split("@")[0] || "Seller",
           email: normalizedEmail,
           phone: googleUser.phoneNumber || "",
-          status: "ACTIVE", // Google OAuth verifies email ownership
-          emailVerified: true,
+          status: googleUser.emailVerified ? "ACTIVE" : "UNVERIFIED",
+          emailVerified: googleUser.emailVerified,
           created_at: new Date().toISOString()
         };
         await setDoc(docRef, newProfile);
@@ -510,27 +448,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     }
   };
 
-  const signUpAdmin = async (email: string, password: string) => {
-    try {
-      const q = query(collection(db, "user_roles"), where("role", "in", ["admin", "super_admin"]));
-      const querySnapshot = await getDocs(q);
-      if (!querySnapshot.empty) {
-        return { error: new Error("Only one Super Admin account is allowed.") };
-      }
-
-      const userCredential = await createUserWithEmailAndPassword(auth, email, password);
-      await setDoc(doc(db, "user_roles", userCredential.user.uid), {
-        role: "super_admin",
-        is_super_admin: true,
-        email,
-        status: "Active",
-        emailVerified: userCredential.user.emailVerified,
-        created_at: new Date().toISOString()
-      });
-      return { error: null };
-    } catch (error) {
-      return { error };
-    }
+  const signUpAdmin = async (_email: string, _password: string) => {
+    return {
+      error: new Error(
+        "Public admin registration is disabled. Admin accounts must be provisioned by an administrator."
+      ),
+    };
   };
 
   const resetPassword = async (email: string) => {

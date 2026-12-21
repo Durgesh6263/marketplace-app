@@ -9,7 +9,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Loader2, ShoppingCart, Mail, User, Phone } from "lucide-react";
+import { Loader2, ShoppingCart, Mail, User, Phone, ShieldAlert } from "lucide-react";
 import { useCheckout } from "@/hooks/useCheckout";
 
 interface CheckoutDialogProps {
@@ -20,6 +20,8 @@ interface CheckoutDialogProps {
   projectPrice: number;
   onSuccess: (data: { order_id: string; project_title: string; download_url: string }) => void;
 }
+
+const isCheckoutEnabled = import.meta.env.VITE_CHECKOUT_ENABLED?.trim().toLowerCase() === "true";
 
 const CheckoutDialog = ({
   open,
@@ -48,6 +50,7 @@ const CheckoutDialog = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isCheckoutEnabled) return;
     setEmailError("");
     setPhoneError("");
 
@@ -91,6 +94,18 @@ const CheckoutDialog = ({
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-5 mt-2">
+          {!isCheckoutEnabled && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 flex items-start gap-2.5 text-left">
+              <ShieldAlert className="h-4 w-4 text-amber-500 mt-0.5 flex-shrink-0" />
+              <div className="text-xs text-muted-foreground space-y-1">
+                <p className="font-semibold text-foreground">Checkout Maintenance</p>
+                <p>
+                  New purchases are temporarily paused for security maintenance. Existing purchases and account access remain unaffected.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Price display */}
           <div className="rounded-lg bg-secondary p-4 text-center">
             <p className="text-sm text-muted-foreground">Total Amount</p>
@@ -179,9 +194,11 @@ const CheckoutDialog = ({
             type="submit"
             variant="hero"
             className="w-full h-12 text-base"
-            disabled={isLoading || !buyerEmail || !buyerPhone}
+            disabled={!isCheckoutEnabled || isLoading || !buyerEmail || !buyerPhone}
           >
-            {isCreatingOrder ? (
+            {!isCheckoutEnabled ? (
+              "Checkout Temporarily Unavailable"
+            ) : isCreatingOrder ? (
               <>
                 <Loader2 className="mr-2 h-5 w-5 animate-spin" />
                 Creating Order...

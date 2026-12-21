@@ -5,7 +5,7 @@ import Navbar from "@/components/layout/Navbar";
 import Footer from "@/components/layout/Footer";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { ShoppingCart, ArrowLeft, CheckCircle, Play, Loader2 } from "lucide-react";
+import { ShoppingCart, ArrowLeft, CheckCircle, Play, Loader2, ShieldAlert } from "lucide-react";
 import StarRating from "@/components/projects/StarRating";
 import { motion } from "framer-motion";
 import CheckoutDialog from "@/components/checkout/CheckoutDialog";
@@ -18,6 +18,8 @@ const getYouTubeId = (url?: string) => {
   const match = url.match(regExp);
   return match ? match[1] : null;
 };
+const isCheckoutEnabled = import.meta.env.VITE_CHECKOUT_ENABLED?.trim().toLowerCase() === "true";
+
 const ProjectDetail = () => {
   const { id } = useParams();
   const { data: project, isLoading } = useProject(id || "");
@@ -209,13 +211,28 @@ const ProjectDetail = () => {
                 </div>
 
                 {/* Buy button */}
+                {!isCheckoutEnabled && (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-left flex items-start gap-2.5">
+                    <ShieldAlert className="h-4 w-4 text-amber-500 mt-0.5 flex-shrink-0" />
+                    <div className="text-xs text-muted-foreground space-y-1">
+                      <p className="font-semibold text-foreground">Checkout Temporarily Unavailable</p>
+                      <p>
+                        New purchases are paused while we complete scheduled security maintenance. You can continue browsing projects and accessing your account normally.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 <Button
                   variant="hero"
                   className="w-full h-12 text-base"
-                  onClick={() => setCheckoutOpen(true)}
+                  disabled={!isCheckoutEnabled}
+                  onClick={() => {
+                    if (isCheckoutEnabled) setCheckoutOpen(true);
+                  }}
                 >
                   <ShoppingCart className="mr-2 h-5 w-5" />
-                  Buy Now
+                  {isCheckoutEnabled ? "Buy Now" : "Purchases Temporarily Paused"}
                 </Button>
 
                 {/* Tech stack */}
